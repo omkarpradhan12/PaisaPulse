@@ -1,6 +1,6 @@
-# Expense Tracker
+# PaisaPulse
 
-A Flutter personal expense tracking app backed by local SQLite storage (`sqflite`), featuring interactive analytics, customizable categories with a dynamic color picker, light/dark themes, quick launcher shortcuts, and automated monthly Excel (`.xlsx`) archiving.
+A personal rupee (`₹`) expense tracker built with Flutter and local SQLite storage (`sqflite`), featuring interactive spending analytics, customizable categories with an HSV color picker, light/dark themes, launcher quick actions, and automated monthly Excel (`.xlsx`) archiving.
 
 ## Screenshots
 
@@ -101,6 +101,6 @@ Merging or pushing changes to the `main` branch triggers [`.github/workflows/rel
 1. Runs `flutter pub get`, `flutter analyze`, and `flutter test`.
 2. Automatically computes the next semantic version from existing `vX.Y.Z` Git tags (starting from the version in `pubspec.yaml` on the first release, then bumping the patch version by default—or `minor` / `major` if `[minor]` / `[major]` is included in the commit message or selected via manual `workflow_dispatch`) and sets the Android `build-number` from the Git commit count.
 3. Builds `app-release.apk` with `--build-name` and `--build-number`.
-4. Publishes a GitHub Release tagged `vX.Y.Z` with auto-generated release notes, `expense-tracker-vX.Y.Z.apk`, and its `.sha256` checksum.
+4. Publishes a GitHub Release tagged `vX.Y.Z` with auto-generated release notes, `paisa-pulse-vX.Y.Z.apk`, and its `.sha256` checksum.
 
 > **Note:** `android/app/build.gradle.kts` currently signs `release` builds with the debug signing config for convenience. Before publishing to the Google Play Store, configure a dedicated upload/release keystore.

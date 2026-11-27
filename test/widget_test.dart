@@ -4,10 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'package:expenes_tracker/database/db_helper.dart';
-import 'package:expenes_tracker/main.dart';
-import 'package:expenes_tracker/models.dart';
-import 'package:expenes_tracker/theme.dart';
+import 'package:paisa_pulse/database/db_helper.dart';
+import 'package:paisa_pulse/main.dart';
+import 'package:paisa_pulse/models.dart';
+import 'package:paisa_pulse/theme.dart';
 
 class FakeDatabaseHelper extends DatabaseHelper {
   FakeDatabaseHelper() : super.forTest();

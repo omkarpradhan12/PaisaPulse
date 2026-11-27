@@ -1,6 +1,6 @@
 {
-    "name": "expenes_tracker",
-    "short_name": "expenes_tracker",
+    "name": "PaisaPulse",
+    "short_name": "PaisaPulse",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

@@ -38,7 +38,7 @@ class _MyAppState extends State<MyApp> {
       valueListenable: themeNotifier,
       builder: (_, ThemeMode currentMode, _) {
         return MaterialApp(
-          title: 'Expense Tracker',
+          title: 'PaisaPulse',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme,
           darkTheme: AppTheme.darkTheme,

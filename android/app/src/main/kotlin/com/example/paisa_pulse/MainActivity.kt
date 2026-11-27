@@ -1,4 +1,4 @@
-package com.example.expenes_tracker
+package com.example.paisa_pulse
 
 import io.flutter.embedding.android.FlutterActivity
 

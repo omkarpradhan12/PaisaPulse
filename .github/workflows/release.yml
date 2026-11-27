@@ -97,7 +97,7 @@ jobs:
       - name: Prepare release artifacts
         shell: bash
         run: |
-          APK_NAME="expense-tracker-v${{ steps.version.outputs.version_name }}.apk"
+          APK_NAME="paisa-pulse-v${{ steps.version.outputs.version_name }}.apk"
           cp build/app/outputs/flutter-apk/app-release.apk "${APK_NAME}"
           sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_ENV"
@@ -106,7 +106,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version_name }}
-          name: Expense Tracker v${{ steps.version.outputs.version_name }}
+          name: PaisaPulse v${{ steps.version.outputs.version_name }}
           generate_release_notes: true
           body: |
             Automated release built from `main` (${{ github.sha }}).
