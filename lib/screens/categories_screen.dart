@@ -1,0 +1,443 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_colorpicker/flutter_colorpicker.dart';
+import '../theme.dart';
+import '../models.dart';
+import '../database/db_helper.dart';
+
+class CategoriesScreen extends StatefulWidget {
+  const CategoriesScreen({super.key});
+
+  @override
+  State<CategoriesScreen> createState() => _CategoriesScreenState();
+}
+
+class _CategoriesScreenState extends State<CategoriesScreen> {
+  final _dbHelper = DatabaseHelper.instance;
+  List<ExpenseCategory> _categories = [];
+  Map<int, int> _transactionCounts = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    final categories = await _dbHelper.readAllCategories();
+    final expenses = await _dbHelper.readAllExpenses();
+
+    Map<int, int> counts = {};
+    for (var cat in categories) {
+      counts[cat.id!] = 0;
+    }
+    for (var exp in expenses) {
+      if (counts.containsKey(exp.categoryId)) {
+        counts[exp.categoryId] = counts[exp.categoryId]! + 1;
+      }
+    }
+
+    setState(() {
+      _categories = categories;
+      _transactionCounts = counts;
+    });
+  }
+
+  Future<void> _deleteCategory(int id) async {
+    final count = _transactionCounts[id] ?? 0;
+    if (count > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cannot delete category because it is used in existing expenses.'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+      return;
+    }
+    await _dbHelper.deleteCategory(id);
+    _loadData();
+  }
+
+  void _showAddCategorySheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => _CategoryFormSheet(onSaved: _loadData),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Categories'),
+        actions: [
+          TextButton.icon(
+            onPressed: _showAddCategorySheet,
+            icon: const Icon(Icons.add, color: AppTheme.primaryGreen, size: 18),
+            label: const Text('Add Category', style: TextStyle(color: AppTheme.primaryGreen)),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: Column(
+        children: [
+          const SizedBox(height: 8),
+          Center(
+            child: Text('Manage your expense categories', style: TextStyle(color: AppTheme.getTextMuted(context))),
+          ),
+          const SizedBox(height: 16),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: _categories.length,
+              itemBuilder: (context, index) {
+                final cat = _categories[index];
+                final count = _transactionCounts[cat.id!] ?? 0;
+                return _buildCategoryItem(cat, count);
+              },
+            ),
+          )
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryItem(ExpenseCategory category, int count) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: category.color,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(category.icon, color: Colors.white),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  category.name,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Text('$count Transactions', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+              ],
+            ),
+          ),
+          Row(
+            children: [
+              _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
+                _showEditCategorySheet(category);
+              }),
+              const SizedBox(width: 8),
+              _buildActionBtn(Icons.delete_outline, AppTheme.primaryRed, () => _deleteCategory(category.id!)),
+            ],
+          )
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionBtn(IconData icon, Color color, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: AppTheme.getBgColor(context),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
+        ),
+        child: Icon(icon, color: color, size: 20),
+      ),
+    );
+  }
+
+  void _showEditCategorySheet(ExpenseCategory category) {
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: _CategoryFormSheet(category: category, onSaved: _loadData),
+      ),
+    );
+  }
+}
+
+class _CategoryFormSheet extends StatefulWidget {
+  final ExpenseCategory? category;
+  final VoidCallback onSaved;
+
+  const _CategoryFormSheet({this.category, required this.onSaved});
+
+  @override
+  State<_CategoryFormSheet> createState() => _CategoryFormSheetState();
+}
+
+class _CategoryFormSheetState extends State<_CategoryFormSheet> {
+  late final TextEditingController _nameController;
+  late int _selectedColor;
+  late int _selectedIcon;
+
+  bool get _isEditing => widget.category != null;
+
+  final List<int> _colors = const [
+    0xFF00C458, // Green
+    0xFF1E88E5, // Blue
+    0xFFE53935, // Red
+    0xFFFFB300, // Yellow
+    0xFF8E24AA, // Purple
+    0xFF00ACC1, // Cyan
+    0xFFD81B60, // Pink
+    0xFF455A64, // Blue Grey
+  ];
+
+  final List<IconData> _icons = const [
+    Icons.restaurant,
+    Icons.local_drink,
+    Icons.tv,
+    Icons.shopping_cart,
+    Icons.directions_transit,
+    Icons.directions_car,
+    Icons.flight,
+    Icons.home,
+    Icons.local_offer,
+    Icons.favorite,
+    Icons.fitness_center,
+    Icons.card_giftcard,
+    Icons.menu_book,
+    Icons.pets,
+    Icons.savings,
+    Icons.trending_up,
+    Icons.account_balance_wallet,
+    Icons.more_horiz,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.category?.name ?? '');
+    _selectedColor = widget.category?.colorValue ?? 0xFF00C458;
+    _selectedIcon = widget.category?.iconCodePoint ?? Icons.restaurant.codePoint;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _showColorPicker() {
+    Color tempColor = Color(_selectedColor);
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Pick a color!'),
+          backgroundColor: AppTheme.getCardColor(context),
+          content: SingleChildScrollView(
+            child: ColorPicker(
+              pickerColor: tempColor,
+              onColorChanged: (color) => tempColor = color,
+              pickerAreaHeightPercent: 0.8,
+              enableAlpha: false,
+              labelTypes: const [],
+              displayThumbColor: true,
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              child: const Text('Got it', style: TextStyle(color: AppTheme.primaryGreen)),
+              onPressed: () {
+                setState(() => _selectedColor = tempColor.toARGB32());
+                Navigator.of(context).pop();
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _save() async {
+    final name = _nameController.text.trim();
+    if (name.isEmpty) return;
+
+    if (_isEditing) {
+      final updated = ExpenseCategory(
+        id: widget.category!.id,
+        name: name,
+        colorValue: _selectedColor,
+        iconCodePoint: _selectedIcon,
+        iconFontFamily: widget.category!.iconFontFamily,
+      );
+      await DatabaseHelper.instance.updateCategory(updated);
+    } else {
+      final cat = ExpenseCategory(
+        name: name,
+        colorValue: _selectedColor,
+        iconCodePoint: _selectedIcon,
+      );
+      await DatabaseHelper.instance.createCategory(cat);
+    }
+
+    widget.onSaved();
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppTheme.getCardColor(context),
+          borderRadius: _isEditing
+              ? BorderRadius.circular(20)
+              : const BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+          top: 24,
+          left: 24,
+          right: 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _isEditing ? 'Edit Category' : 'Add Category',
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                IconButton(
+                  icon: Icon(Icons.close, color: AppTheme.getTextMuted(context)),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text('Category Name', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _nameController,
+              decoration: const InputDecoration(
+                hintText: 'Enter category name',
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text('Choose Color', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+            const SizedBox(height: 12),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: _showColorPicker,
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 12),
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: !_colors.contains(_selectedColor) ? AppTheme.primaryGreen : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                      child: CircleAvatar(
+                        backgroundColor: !_colors.contains(_selectedColor) ? Color(_selectedColor) : Colors.transparent,
+                        radius: 16,
+                        child: !_colors.contains(_selectedColor)
+                            ? null
+                            : Icon(Icons.add, color: AppTheme.getTextMuted(context)),
+                      ),
+                    ),
+                  ),
+                  ..._colors.map((c) {
+                    final isSelected = c == _selectedColor;
+                    return GestureDetector(
+                      onTap: () => setState(() => _selectedColor = c),
+                      child: Container(
+                        margin: const EdgeInsets.only(right: 12),
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: isSelected ? AppTheme.primaryGreen : Colors.transparent, width: 2),
+                        ),
+                        child: CircleAvatar(
+                          backgroundColor: Color(c),
+                          radius: 16,
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text('Choose Icon', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: _icons.map((icon) {
+                final isSelected = icon.codePoint == _selectedIcon;
+                return GestureDetector(
+                  onTap: () => setState(() => _selectedIcon = icon.codePoint),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.getBgColor(context),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: isSelected ? AppTheme.primaryGreen : AppTheme.getBorderColor(context)),
+                    ),
+                    child: Icon(icon, color: isSelected ? AppTheme.primaryGreen : AppTheme.getTextMuted(context)),
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 32),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      backgroundColor: AppTheme.getBgColor(context),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _save,
+                    child: Text(_isEditing ? 'Save Changes' : 'Add Category'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

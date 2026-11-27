@@ -1,0 +1,88 @@
+# Expense Tracker
+
+A Flutter personal expense tracking app backed by local SQLite storage (`sqflite`), featuring interactive analytics, customizable categories with a dynamic color picker, light/dark themes, quick launcher shortcuts, and automated monthly Excel (`.xlsx`) archiving.
+
+## Features
+
+- **Dashboard Overview**
+  - Customizable greeting name (defaults to `Spendthrift`, saved locally via `SharedPreferences`).
+  - Summary cards for **Total Expenses** (`₹`), **Transactions** count, and **Average Expense**.
+  - Interactive **Pie Chart** (`fl_chart`) with category percentages and a full breakdown legend underneath.
+  - **Recent Transactions** preview with quick navigation to the full expense list.
+  - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
+  - **Exported Reports Viewer** (responsive side panel on wide screens, inline below on mobile) to inspect previously generated `.xlsx` reports.
+
+- **Expense Management**
+  - Add, edit, and delete expenses with amount (`₹`), category, optional note, and date.
+  - Filter expenses by **date range** and **category**, and sort ascending/descending by date.
+  - Centered floating action button on the Expenses tab for quick entry without obscuring totals.
+
+- **Category Management**
+  - Create, edit, and delete custom categories with icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
+  - Displays live transaction counts per category.
+  - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing expenses.
+
+- **Excel Auto-Export & Quick Actions**
+  - On app launch, checks for expenses from previous months, exports them to `.xlsx` (`expenses_export_<year>_<month>.xlsx`) in the app documents directory, and removes the archived rows from SQLite.
+  - Manual **Export** dialog in the Dashboard app bar for custom date-range `.xlsx` exports.
+  - App-drawer / long-press **Add Expense** shortcut via `quick_actions`.
+
+## Project Structure
+
+```text
+lib/
+├── main.dart                     # App entry point, ThemeMode notifier, startup auto-export
+├── models.dart                   # ExpenseCategory and ExpenseItem models
+├── theme.dart                    # Light and Dark ThemeData + context-aware color helpers
+├── database/
+│   └── db_helper.dart            # SQLite schema, seeded default categories, and CRUD operations
+├── services/
+│   └── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
+└── screens/
+    ├── main_layout.dart          # Bottom navigation shell, centered FAB, Quick Actions, Add Expense dialog
+    ├── dashboard_screen.dart     # Summary cards, pie chart, theme toggle, exported reports viewer
+    ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
+    └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
+```
+
+## Getting Started
+
+### Prerequisites
+
+- Flutter SDK (stable channel, Dart SDK `^3.11.4`)
+- Java 17 and Android SDK (for building Android APKs)
+
+### Setup & Run
+
+```bash
+flutter pub get
+flutter run
+```
+
+### Verification
+
+Run static analysis and the widget/unit test suite:
+
+```bash
+flutter analyze
+flutter test
+```
+
+### Build Release APK Locally
+
+```bash
+flutter build apk --release
+```
+
+The output APK will be generated at `build/app/outputs/flutter-apk/app-release.apk`.
+
+## Automated GitHub Releases
+
+Merging or pushing changes to the `main` branch triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+
+1. Runs `flutter pub get`, `flutter analyze`, and `flutter test`.
+2. Automatically computes the next semantic version from existing `vX.Y.Z` Git tags (starting from the version in `pubspec.yaml` on the first release, then bumping the patch version by default—or `minor` / `major` if `[minor]` / `[major]` is included in the commit message or selected via manual `workflow_dispatch`) and sets the Android `build-number` from the Git commit count.
+3. Builds `app-release.apk` with `--build-name` and `--build-number`.
+4. Publishes a GitHub Release tagged `vX.Y.Z` with auto-generated release notes, `expense-tracker-vX.Y.Z.apk`, and its `.sha256` checksum.
+
+> **Note:** `android/app/build.gradle.kts` currently signs `release` builds with the debug signing config for convenience. Before publishing to the Google Play Store, configure a dedicated upload/release keystore.
