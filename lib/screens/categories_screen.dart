@@ -133,7 +133,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 4),
-                Text('$count Transactions', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+                Text('$count ${count == 1 ? 'Transaction' : 'Transactions'}', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
               ],
             ),
           ),

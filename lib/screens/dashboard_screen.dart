@@ -441,35 +441,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      GestureDetector(
-                        onTap: _showNameEditDialog,
-                        child: Row(
-                          children: [
-                            Text('Hello, $_userName! 👋', style: Theme.of(context).textTheme.titleLarge),
-                            const SizedBox(width: 8),
-                            Icon(Icons.edit, size: 14, color: AppTheme.getTextMuted(context)),
-                          ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        GestureDetector(
+                          onTap: _showNameEditDialog,
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Hello, $_userName! 👋',
+                                  style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 19),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Icon(Icons.edit, size: 14, color: AppTheme.getTextMuted(context)),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text('Here\'s your expense summary', style: Theme.of(context).textTheme.bodyMedium),
-                    ],
+                        const SizedBox(height: 4),
+                        Text('Here\'s your expense summary', style: Theme.of(context).textTheme.bodyMedium),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
                       color: AppTheme.getCardColor(context),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: AppTheme.getBorderColor(context)),
                     ),
                     child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.calendar_today, size: 16, color: AppTheme.getTextMuted(context)),
-                        const SizedBox(width: 8),
-                        Text('${_getDaysPassedInMonth()} days passed', style: TextStyle(color: AppTheme.getTextMuted(context))),
+                        Icon(Icons.calendar_today, size: 15, color: AppTheme.getTextMuted(context)),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${_getDaysPassedInMonth()} days passed',
+                          style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 13),
+                        ),
                       ],
                     ),
                   ),
@@ -606,7 +619,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(child: Text(value, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 16), overflow: TextOverflow.ellipsis)),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 16)),
+                ),
+              ),
               const SizedBox(width: 4),
               Container(
                 padding: const EdgeInsets.all(6),

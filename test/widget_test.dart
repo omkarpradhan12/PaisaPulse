@@ -237,7 +237,7 @@ void main() {
     // 5. Try deleting 'Coffee' category while used in an expense -> blocked by failsafe
     await tester.tap(navTab('Categories'));
     await tester.pumpAndSettle();
-    expect(find.text('1 Transactions'), findsOneWidget);
+    expect(find.text('1 Transaction'), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.delete_outline).last);
     await tester.pumpAndSettle();

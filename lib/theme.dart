@@ -24,8 +24,14 @@ class AppTheme {
 
   static TextTheme _buildTextTheme(TextTheme base, Color mainColor, Color mutedColor) {
     final themed = useGoogleFonts ? GoogleFonts.interTextTheme(base) : base;
-    TextStyle font({required Color color, FontWeight? weight}) =>
-        useGoogleFonts ? GoogleFonts.inter(color: color, fontWeight: weight) : TextStyle(color: color, fontWeight: weight);
+    TextStyle font({required Color color, FontWeight? weight}) => useGoogleFonts
+        ? GoogleFonts.inter(color: color, fontWeight: weight)
+        : TextStyle(
+            color: color,
+            fontWeight: weight,
+            fontFamily: 'Roboto',
+            fontFamilyFallback: const ['Segoe UI Emoji'],
+          );
 
     return themed.copyWith(
       displayLarge: font(color: mainColor, weight: FontWeight.bold),
@@ -44,6 +50,8 @@ class AppTheme {
   static ThemeData get darkTheme {
     return ThemeData(
       brightness: Brightness.dark,
+      fontFamily: useGoogleFonts ? null : 'Roboto',
+      fontFamilyFallback: useGoogleFonts ? null : const ['Segoe UI Emoji'],
       scaffoldBackgroundColor: bgColor,
       primaryColor: primaryGreen,
       colorScheme: const ColorScheme.dark(
@@ -52,15 +60,16 @@ class AppTheme {
         surface: cardColor,
       ),
       textTheme: _buildTextTheme(ThemeData.dark().textTheme, textMain, textMuted),
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: bgColor,
         elevation: 0,
         centerTitle: true,
-        iconTheme: IconThemeData(color: textMain),
+        iconTheme: const IconThemeData(color: textMain),
         titleTextStyle: TextStyle(
           color: textMain,
           fontSize: 20,
           fontWeight: FontWeight.w600,
+          fontFamily: useGoogleFonts ? null : 'Roboto',
         ),
       ),
       bottomNavigationBarTheme: const BottomNavigationBarThemeData(
@@ -109,7 +118,11 @@ class AppTheme {
             borderRadius: BorderRadius.circular(12),
           ),
           padding: const EdgeInsets.symmetric(vertical: 16),
-          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          textStyle: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            fontFamily: useGoogleFonts ? null : 'Roboto',
+          ),
         ),
       ),
     );
@@ -124,6 +137,8 @@ class AppTheme {
 
     return ThemeData(
       brightness: Brightness.light,
+      fontFamily: useGoogleFonts ? null : 'Roboto',
+      fontFamilyFallback: useGoogleFonts ? null : const ['Segoe UI Emoji'],
       scaffoldBackgroundColor: lightBg,
       primaryColor: primaryGreen,
       colorScheme: const ColorScheme.light(
@@ -132,15 +147,16 @@ class AppTheme {
         surface: lightCard,
       ),
       textTheme: _buildTextTheme(ThemeData.light().textTheme, lightTextMain, lightTextMuted),
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: lightBg,
         elevation: 0,
         centerTitle: true,
-        iconTheme: IconThemeData(color: lightTextMain),
+        iconTheme: const IconThemeData(color: lightTextMain),
         titleTextStyle: TextStyle(
           color: lightTextMain,
           fontSize: 20,
           fontWeight: FontWeight.w600,
+          fontFamily: useGoogleFonts ? null : 'Roboto',
         ),
       ),
       bottomNavigationBarTheme: const BottomNavigationBarThemeData(
@@ -189,7 +205,11 @@ class AppTheme {
             borderRadius: BorderRadius.circular(12),
           ),
           padding: const EdgeInsets.symmetric(vertical: 16),
-          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          textStyle: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            fontFamily: useGoogleFonts ? null : 'Roboto',
+          ),
         ),
       ),
     );

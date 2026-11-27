@@ -2,6 +2,23 @@
 
 A Flutter personal expense tracking app backed by local SQLite storage (`sqflite`), featuring interactive analytics, customizable categories with a dynamic color picker, light/dark themes, quick launcher shortcuts, and automated monthly Excel (`.xlsx`) archiving.
 
+## Screenshots
+
+### Dashboard (Dark & Light Themes)
+| Dashboard (Dark Mode) | Dashboard (Light Mode) | Export Date Range |
+| :---: | :---: | :---: |
+| <img src="ss/dashboard_dark.png" width="260" alt="Dashboard Dark Mode" /> | <img src="ss/dashboard_light.png" width="260" alt="Dashboard Light Mode" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> |
+
+### Expenses & Quick Entry
+| Expenses List & Filters | Add Expense Dialog |
+| :---: | :---: |
+| <img src="ss/expenses_list.png" width="260" alt="Expenses List" /> | <img src="ss/add_expense.png" width="260" alt="Add Expense Dialog" /> |
+
+### Categories & Dynamic Color Picker
+| Categories & Transaction Counts | Add Category Sheet | HSV Color Picker |
+| :---: | :---: | :---: |
+| <img src="ss/categories.png" width="260" alt="Categories Screen" /> | <img src="ss/add_category.png" width="260" alt="Add Category Sheet" /> | <img src="ss/color_picker.png" width="260" alt="HSV Color Picker" /> |
+
 ## Features
 
 - **Dashboard Overview**
@@ -43,6 +60,7 @@ lib/
     ├── dashboard_screen.dart     # Summary cards, pie chart, theme toggle, exported reports viewer
     ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
     └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
+ss/                               # App screenshots used in README previews
 ```
 
 ## Getting Started
