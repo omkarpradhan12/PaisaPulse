@@ -92,15 +92,12 @@ jobs:
       - name: Configure release signing keystore
         shell: bash
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_PROPERTIES: ${{ secrets.ANDROID_KEY_PROPERTIES }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
-            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
-              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+          if [ -n "$ANDROID_KEYSTORE" ] && [ -n "$ANDROID_KEY_PROPERTIES" ]; then
+            printf '%s' "$ANDROID_KEYSTORE" | tr -d '[:space:]' | base64 --decode > android/upload-keystore.jks
+            printf '%s\n' "$ANDROID_KEY_PROPERTIES" | tr -d '\r' > android/key.properties
             echo "Configured persistent release signing keystore."
           else
             echo "::warning::Release signing secrets not set; falling back to debug signing."

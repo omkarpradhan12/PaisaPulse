@@ -111,8 +111,6 @@ Merging or pushing changes to the `main` branch triggers [`.github/workflows/rel
 `android/app/build.gradle.kts` signs `release` builds with a persistent keystore when configured (and falls back to debug signing only when no keystore is provided):
 
 - **Local builds:** Copy `android/key.properties.example` to `android/key.properties` and point `storeFile` to your `.jks` keystore (both `*.jks` and `android/key.properties` are gitignored).
-- **GitHub Releases CI:** Add these repository secrets in **Settings → Secrets and variables → Actions**:
-  - `ANDROID_KEYSTORE_BASE64` (base64-encoded `.jks` file)
-  - `KEYSTORE_PASSWORD`
-  - `KEY_ALIAS`
-  - `KEY_PASSWORD`
+- **GitHub Releases CI:** Add these 2 repository secrets in **Settings → Secrets and variables → Actions**:
+  - `ANDROID_KEYSTORE` (base64-encoded `.jks` file)
+  - `ANDROID_KEY_PROPERTIES` (contents of `android/key.properties`)
