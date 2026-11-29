@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:excel/excel.dart' as excel_pkg;
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -179,6 +180,20 @@ void main() {
     expect(decodedExp.amount, 499.0);
     expect(decodedExp.date, now);
     expect(decodedExp.note, 'Flutter book');
+  });
+
+  test('ExpenseCategory.availableIcons provides expanded unique const icons', () {
+    expect(ExpenseCategory.availableIcons.length, greaterThanOrEqualTo(45));
+    final seenCodePoints = <int>{};
+    for (final icon in ExpenseCategory.availableIcons) {
+      expect(seenCodePoints.add(icon.codePoint), isTrue);
+      final category = ExpenseCategory(
+        name: 'Test',
+        colorValue: 0xFF00C458,
+        iconCodePoint: icon.codePoint,
+      );
+      expect(category.icon, icon);
+    }
   });
 
   test('ExportService sanitizes filenames and parses Excel bytes for dashboard visuals', () {
@@ -489,10 +504,25 @@ void main() {
     expect(find.text('Iced latte'), findsOneWidget);
     expect(find.text('₹ 300'), findsWidgets);
 
-    // 4. Verify Dashboard reflects the expense
+    // 4. Verify Dashboard reflects the expense and supports Pie / Bar / Trend charts
     await tester.tap(navTab('Dashboard'));
     await tester.pumpAndSettle();
     expect(find.text('Iced latte'), findsOneWidget);
+    expect(find.byType(PieChart), findsOneWidget);
+
+    await tester.tap(find.text('Bar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BarChart), findsOneWidget);
+    expect(find.byType(PieChart), findsNothing);
+
+    await tester.tap(find.text('Trend'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LineChart), findsOneWidget);
+    expect(find.byType(BarChart), findsNothing);
+
+    await tester.tap(find.text('Pie'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PieChart), findsOneWidget);
 
     // 5. Try deleting 'Coffee' category while used in an expense -> blocked by failsafe
     await tester.tap(navTab('Categories'));

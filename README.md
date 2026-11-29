@@ -24,7 +24,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 - **Dashboard Overview**
   - Customizable greeting name (defaults to `Spendthrift`, saved locally via `SharedPreferences`).
   - Summary cards for **Total Expenses** (`₹`), **Transactions** count, and **Average Expense**.
-  - Interactive **Pie Chart** (`fl_chart`) with category percentages and a full breakdown legend underneath.
+  - Interactive **Expenses Overview Charts** (`fl_chart`) with **Pie**, **Category Bar**, and **Daily Spend Trend** views (persisted via `SharedPreferences`) plus a full breakdown legend underneath.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
   - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
@@ -36,7 +36,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.
 
 - **Category Management**
-  - Create, edit, and delete custom categories with icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
+  - Create, edit, and delete custom categories with 50+ icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
   - Displays live transaction counts per category.
   - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing expenses.
 

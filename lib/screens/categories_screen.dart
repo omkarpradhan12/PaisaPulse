@@ -374,24 +374,29 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
             const SizedBox(height: 24),
             Text('Choose Icon', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: _icons.map((icon) {
-                final isSelected = icon.codePoint == _selectedIcon;
-                return GestureDetector(
-                  onTap: () => setState(() => _selectedIcon = icon.codePoint),
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getBgColor(context),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: isSelected ? AppTheme.primaryGreen : AppTheme.getBorderColor(context)),
-                    ),
-                    child: Icon(icon, color: isSelected ? AppTheme.primaryGreen : AppTheme.getTextMuted(context)),
-                  ),
-                );
-              }).toList(),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: _icons.map((icon) {
+                    final isSelected = icon.codePoint == _selectedIcon;
+                    return GestureDetector(
+                      onTap: () => setState(() => _selectedIcon = icon.codePoint),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppTheme.getBgColor(context),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: isSelected ? AppTheme.primaryGreen : AppTheme.getBorderColor(context)),
+                        ),
+                        child: Icon(icon, color: isSelected ? AppTheme.primaryGreen : AppTheme.getTextMuted(context)),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
             ),
             const SizedBox(height: 32),
             Row(
