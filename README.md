@@ -27,12 +27,13 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Interactive **Pie Chart** (`fl_chart`) with category percentages and a full breakdown legend underneath.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
-  - **Exported Reports Viewer** (responsive side panel on wide screens, inline below on mobile) to inspect previously generated `.xlsx` reports.
+  - **Exported Reports Viewer & Management** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, switch back to live data anytime, and rename or delete saved reports.
 
 - **Expense Management**
   - Add, edit, and delete expenses with amount (`₹`), category, optional note, and date.
   - Filter expenses by **date range** and **category**, and sort ascending/descending by date.
   - Centered floating action button on the Expenses tab for quick entry without obscuring totals.
+  - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.
 
 - **Category Management**
   - Create, edit, and delete custom categories with icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
@@ -40,9 +41,9 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing expenses.
 
 - **Excel Auto-Export & Quick Actions**
-  - On app launch, checks for expenses from previous months, exports them to `.xlsx` (`expenses_export_<year>_<month>.xlsx`) in the app documents directory, and removes the archived rows from SQLite.
-  - Manual **Export** dialog in the Dashboard app bar for custom date-range `.xlsx` exports.
-  - App-drawer / long-press **Add Expense** shortcut via `quick_actions`.
+  - On app launch and resume, checks for expenses from previous months, exports each past month to its own `.xlsx` (`expenses_export_<year>_<month>.xlsx`) in the app documents directory, and clears the archived rows from SQLite.
+  - Manual **Export** dialog in the Dashboard app bar with a `"Previous Month"` quick preset, inclusive end-date filtering, and optional custom report naming.
+  - App-icon long-press & pinned home-screen **Add Expense** shortcuts that launch directly into the Add Expense dialog.
 
 ## Project Structure
 

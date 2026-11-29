@@ -206,26 +206,7 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
     0xFF455A64, // Blue Grey
   ];
 
-  final List<IconData> _icons = const [
-    Icons.restaurant,
-    Icons.local_drink,
-    Icons.tv,
-    Icons.shopping_cart,
-    Icons.directions_transit,
-    Icons.directions_car,
-    Icons.flight,
-    Icons.home,
-    Icons.local_offer,
-    Icons.favorite,
-    Icons.fitness_center,
-    Icons.card_giftcard,
-    Icons.menu_book,
-    Icons.pets,
-    Icons.savings,
-    Icons.trending_up,
-    Icons.account_balance_wallet,
-    Icons.more_horiz,
-  ];
+  final List<IconData> _icons = ExpenseCategory.availableIcons;
 
   @override
   void initState() {

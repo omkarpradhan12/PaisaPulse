@@ -7,6 +7,7 @@ class DatabaseHelper {
   static final DatabaseHelper _instance = DatabaseHelper._init();
   @visibleForTesting
   static DatabaseHelper? testInstance;
+  static bool get isTestMode => testInstance != null;
   static DatabaseHelper get instance => testInstance ?? _instance;
   static Database? _database;
 

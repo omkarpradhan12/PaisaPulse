@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:excel/excel.dart' as excel;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -39,23 +38,52 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingObserver {
   final _dbHelper = DatabaseHelper.instance;
   List<ExpenseItem> _recentExpenses = [];
   List<ExpenseCategory> _categories = [];
   double _totalExpenses = 0;
   int _transactionCount = 0;
-  double _avgExpense = 0;
   Map<int, double> _categoryTotals = {};
   String _userName = 'Spendthrift';
   List<ExportedReport> _exportedReports = [];
   ExportedReport? _selectedExportedReport;
+  ParsedExportedReport? _loadedReportData;
+  bool _showAllReportTransactions = false;
+
+  bool get _isViewingReport => _selectedExportedReport != null && _loadedReportData != null;
+  double get _activeTotalExpenses => _isViewingReport ? _loadedReportData!.totalAmount : _totalExpenses;
+  int get _activeTransactionCount => _isViewingReport ? _loadedReportData!.rowCount : _transactionCount;
+  double get _activeAvgExpense => _activeTransactionCount > 0 ? _activeTotalExpenses / _activeTransactionCount : 0;
+  Map<int, double> get _activeCategoryTotals => _isViewingReport ? _loadedReportData!.categoryTotals : _categoryTotals;
+  List<ExpenseCategory> get _activeCategories => _isViewingReport ? _loadedReportData!.categories : _categories;
+  List<ExpenseItem> get _activeRecentExpenses => _isViewingReport
+      ? (_showAllReportTransactions ? _loadedReportData!.expenses : _loadedReportData!.expenses.take(4).toList())
+      : _recentExpenses;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadUserName();
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !DatabaseHelper.isTestMode) {
+      ExportService.checkAndExportPreviousMonth().then((_) {
+        if (mounted) {
+          _loadData();
+        }
+      }).catchError((_) {});
+    }
   }
 
   Future<void> _loadUserName() async {
@@ -124,7 +152,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _recentExpenses = expenses.take(4).toList();
       _totalExpenses = total;
       _transactionCount = expenses.length;
-      _avgExpense = _transactionCount > 0 ? total / _transactionCount : 0;
       _categoryTotals = totalsByCat;
     });
     await _loadExportedReports();
@@ -153,52 +180,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _loadExportedReport(ExportedReport report) async {
     try {
-      final fileBytes = await File(report.path).readAsBytes();
-      final excelBook = excel.Excel.decodeBytes(fileBytes);
-      if (excelBook.tables.isEmpty) {
+      final parsed = await ExportService.loadExportedReport(report.path, _categories);
+      if (parsed == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('No readable sheets in ${report.fileName}'),
+              backgroundColor: AppTheme.primaryRed,
+            ),
+          );
+        }
         return;
       }
 
-      final sheet = excelBook.tables.values.first;
-      double total = 0;
-      int rows = 0;
-      for (var row in sheet.rows.skip(1)) {
-        if (row.isEmpty) continue;
-        final amountCell = row.length > 2 ? row[2] : null;
-        if (amountCell == null) continue;
-
-        final raw = amountCell.value;
-        double? numeric;
-        if (raw is num) {
-          numeric = (raw as num).toDouble();
-        } else if (raw != null) {
-          numeric = double.tryParse(raw.toString());
-        }
-
-        if (numeric != null) {
-          total += numeric;
-          rows++;
-        }
-      }
-
+      if (!mounted) return;
       setState(() {
         _selectedExportedReport = ExportedReport(
           fileName: report.fileName,
           path: report.path,
           modifiedAt: report.modifiedAt,
-          rowCount: rows,
-          totalAmount: total,
+          rowCount: parsed.rowCount,
+          totalAmount: parsed.totalAmount,
         );
+        _loadedReportData = parsed;
+        _showAllReportTransactions = false;
       });
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Loaded ${report.fileName} with $rows rows'),
-            backgroundColor: AppTheme.primaryGreen,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Loaded ${report.fileName} (${parsed.rowCount} rows)'),
+          backgroundColor: AppTheme.primaryGreen,
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -211,121 +224,135 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  void _clearLoadedReport() {
+    setState(() {
+      _selectedExportedReport = null;
+      _loadedReportData = null;
+      _showAllReportTransactions = false;
+    });
+  }
+
+  Future<void> _renameExportedReport(ExportedReport report) async {
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (context) => _RenameReportDialog(
+        initialName: path.basenameWithoutExtension(report.fileName),
+      ),
+    );
+    if (newName == null || newName.trim().isEmpty) return;
+
+    try {
+      final newPath = await ExportService.renameExportedReport(report.path, newName);
+      if (!mounted) return;
+      final newFileName = path.basename(newPath);
+      if (_selectedExportedReport?.path == report.path) {
+        setState(() {
+          _selectedExportedReport = ExportedReport(
+            fileName: newFileName,
+            path: newPath,
+            modifiedAt: DateTime.now(),
+            rowCount: _selectedExportedReport!.rowCount,
+            totalAmount: _selectedExportedReport!.totalAmount,
+          );
+        });
+      }
+      await _loadExportedReports();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Renamed to $newFileName'),
+          backgroundColor: AppTheme.primaryGreen,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to rename ${report.fileName}'),
+            backgroundColor: AppTheme.primaryRed,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteExportedReport(ExportedReport report) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.getCardColor(context),
+        title: const Text('Delete Report'),
+        content: Text('Delete "${report.fileName}" permanently?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryRed),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    await ExportService.deleteExportedReport(report.path);
+    if (!mounted) return;
+    if (_selectedExportedReport?.path == report.path) {
+      _clearLoadedReport();
+    }
+    await _loadExportedReports();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Deleted ${report.fileName}'),
+        backgroundColor: AppTheme.primaryGreen,
+      ),
+    );
+  }
+
   String _formatCurrency(double amount) {
     final format = NumberFormat.currency(locale: 'en_IN', symbol: '₹ ', decimalDigits: 0);
     return format.format(amount);
   }
 
   void _showExportDateRangeDialog() {
-    DateTime startDate = DateTime.now().subtract(const Duration(days: 30));
-    DateTime endDate = DateTime.now();
-
     showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setStateDialog) => AlertDialog(
-          backgroundColor: AppTheme.getCardColor(context),
-          title: const Text('Export Expenses'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Start Date', style: TextStyle(color: AppTheme.getTextMuted(context))),
-                const SizedBox(height: 8),
-                InkWell(
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: startDate,
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime.now(),
-                    );
-                    if (picked != null) {
-                      setStateDialog(() => startDate = picked);
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getBgColor(context),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppTheme.getBorderColor(context)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.calendar_today, size: 16, color: AppTheme.getTextMuted(context)),
-                        const SizedBox(width: 8),
-                        Text(DateFormat('dd MMM yyyy').format(startDate)),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text('End Date', style: TextStyle(color: AppTheme.getTextMuted(context))),
-                const SizedBox(height: 8),
-                InkWell(
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: endDate,
-                      firstDate: startDate,
-                      lastDate: DateTime.now(),
-                    );
-                    if (picked != null) {
-                      setStateDialog(() => endDate = picked);
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getBgColor(context),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppTheme.getBorderColor(context)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.calendar_today, size: 16, color: AppTheme.getTextMuted(context)),
-                        const SizedBox(width: 8),
-                        Text(DateFormat('dd MMM yyyy').format(endDate)),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                Navigator.pop(context);
-                final filePath = await ExportService.exportDateRange(startDate, endDate);
-                if (!mounted) return;
-                if (filePath != null) {
-                  await _loadExportedReports();
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Exported to ${path.basename(filePath)}'),
-                      backgroundColor: AppTheme.primaryGreen,
-                    ),
-                  );
-                }
-              },
-              child: const Text('Export'),
-            ),
-          ],
-        ),
+      builder: (context) => _ExportExpensesDialog(
+        onExport: (startDate, endDate, customName) async {
+          final messenger = ScaffoldMessenger.of(this.context);
+          final filePath = await ExportService.exportDateRange(
+            startDate,
+            endDate,
+            customName: customName,
+          );
+          if (!mounted) return;
+          if (filePath != null) {
+            await _loadExportedReports();
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text('Exported to ${path.basename(filePath)}'),
+                backgroundColor: AppTheme.primaryGreen,
+              ),
+            );
+          } else {
+            messenger.showSnackBar(
+              const SnackBar(
+                content: Text('No expenses found in the selected date range'),
+                backgroundColor: AppTheme.primaryRed,
+              ),
+            );
+          }
+        },
       ),
     );
   }
 
   Widget _buildSelectedReportCard() {
-    if (_selectedExportedReport == null) {
+    if (!_isViewingReport) {
       return const SizedBox.shrink();
     }
 
@@ -333,20 +360,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.getCardColor(context),
+        color: AppTheme.primaryGreen.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppTheme.getBorderColor(context)),
+        border: Border.all(color: AppTheme.primaryGreen.withValues(alpha: 0.5)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Loaded Export', style: TextStyle(color: AppTheme.primaryGreen, fontWeight: FontWeight.bold)),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.analytics_outlined, color: AppTheme.primaryGreen, size: 18),
+                  SizedBox(width: 6),
+                  Text('Viewing Exported Report', style: TextStyle(color: AppTheme.primaryGreen, fontWeight: FontWeight.bold)),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: _clearLoadedReport,
+                icon: const Icon(Icons.close, size: 16, color: AppTheme.primaryGreen),
+                label: const Text('Live Data', style: TextStyle(color: AppTheme.primaryGreen)),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 8),
           Text(_selectedExportedReport!.fileName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          Text('Rows: ${_selectedExportedReport!.rowCount}', style: TextStyle(color: AppTheme.getTextMuted(context))),
-          Text('Total: ${_formatCurrency(_selectedExportedReport!.totalAmount)}', style: TextStyle(color: AppTheme.getTextMuted(context))),
-          Text('Modified: ${DateFormat('dd MMM yyyy').format(_selectedExportedReport!.modifiedAt)}', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+          const SizedBox(height: 6),
+          Text(
+            '${_selectedExportedReport!.rowCount} rows · ${_formatCurrency(_selectedExportedReport!.totalAmount)} · Modified ${DateFormat('dd MMM yyyy').format(_selectedExportedReport!.modifiedAt)}',
+            style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
+          ),
         ],
       ),
     );
@@ -368,7 +417,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               Text('Exported reports', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.getTextMain(context))),
               IconButton(
-                icon: Icon(Icons.refresh, color: AppTheme.primaryGreen),
+                icon: const Icon(Icons.refresh, color: AppTheme.primaryGreen),
                 onPressed: _loadExportedReports,
               ),
             ],
@@ -388,13 +437,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
                   final report = _exportedReports[index];
+                  final isSelected = _selectedExportedReport?.path == report.path;
                   return ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    tileColor: _selectedExportedReport?.path == report.path ? AppTheme.primaryGreen.withValues(alpha: 0.12) : AppTheme.getBgColor(context),
-                    title: Text(report.fileName, style: TextStyle(color: AppTheme.getTextMain(context), fontSize: 14)),
-                    subtitle: Text(DateFormat('dd MMM yyyy').format(report.modifiedAt), style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
-                    trailing: Icon(Icons.upload_file, color: AppTheme.primaryGreen),
+                    tileColor: isSelected ? AppTheme.primaryGreen.withValues(alpha: 0.12) : AppTheme.getBgColor(context),
+                    title: Text(
+                      report.fileName,
+                      style: TextStyle(color: AppTheme.getTextMain(context), fontSize: 14),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      DateFormat('dd MMM yyyy').format(report.modifiedAt),
+                      style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.edit_outlined, size: 18, color: AppTheme.getTextMuted(context)),
+                          tooltip: 'Rename report',
+                          onPressed: () => _renameExportedReport(report),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.primaryRed),
+                          tooltip: 'Delete report',
+                          onPressed: () => _deleteExportedReport(report),
+                        ),
+                      ],
+                    ),
                     onTap: () => _loadExportedReport(report),
                   );
                 },
@@ -493,11 +564,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
               // Summary Cards
               Row(
                 children: [
-                  Expanded(child: _buildSummaryCard('Total Expenses', _formatCurrency(_totalExpenses), AppTheme.primaryGreen, Icons.account_balance_wallet)),
+                  Expanded(child: _buildSummaryCard('Total Expenses', _formatCurrency(_activeTotalExpenses), AppTheme.primaryGreen, Icons.account_balance_wallet)),
                   const SizedBox(width: 12),
-                  Expanded(child: _buildSummaryCard('Transactions', '$_transactionCount', AppTheme.primaryBlue, Icons.receipt_long)),
+                  Expanded(child: _buildSummaryCard('Transactions', '$_activeTransactionCount', AppTheme.primaryBlue, Icons.receipt_long)),
                   const SizedBox(width: 12),
-                  Expanded(child: _buildSummaryCard('Avg. Expense', _formatCurrency(_avgExpense), const Color(0xFF8E24AA), Icons.show_chart)),
+                  Expanded(child: _buildSummaryCard('Avg. Expense', _formatCurrency(_activeAvgExpense), const Color(0xFF8E24AA), Icons.show_chart)),
                 ],
               ),
               const SizedBox(height: 24),
@@ -505,7 +576,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               // Chart Section
               const Text('Expenses Overview', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               const SizedBox(height: 16),
-              if (_totalExpenses > 0)
+              if (_activeTotalExpenses > 0)
                 Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -524,7 +595,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(_formatCurrency(_totalExpenses), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                              Text(_formatCurrency(_activeTotalExpenses), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                               Text('Total', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
                             ],
                           ),
@@ -547,16 +618,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Recent Transactions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                  TextButton(
-                    onPressed: widget.onViewAllPressed,
-                    child: const Text('View All', style: TextStyle(color: AppTheme.primaryGreen)),
-                  )
+                  Text(
+                    _isViewingReport ? 'Report Transactions' : 'Recent Transactions',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  if (_isViewingReport && _loadedReportData!.expenses.length > 4)
+                    TextButton(
+                      onPressed: () => setState(() => _showAllReportTransactions = !_showAllReportTransactions),
+                      child: Text(
+                        _showAllReportTransactions ? 'Show Less' : 'Show All (${_loadedReportData!.expenses.length})',
+                        style: const TextStyle(color: AppTheme.primaryGreen),
+                      ),
+                    )
+                  else if (!_isViewingReport)
+                    TextButton(
+                      onPressed: widget.onViewAllPressed,
+                      child: const Text('View All', style: TextStyle(color: AppTheme.primaryGreen)),
+                    )
                 ],
               ),
               const SizedBox(height: 8),
-              ..._recentExpenses.map((exp) {
-                final cat = _categories.firstWhere(
+              ..._activeRecentExpenses.map((exp) {
+                final cat = _activeCategories.firstWhere(
                   (c) => c.id == exp.categoryId,
                   orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
                 );
@@ -643,15 +726,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   List<PieChartSectionData> _buildChartSections() {
-    return _categoryTotals.entries.map((entry) {
-      final cat = _categories.firstWhere(
+    return _activeCategoryTotals.entries.map((entry) {
+      final cat = _activeCategories.firstWhere(
         (c) => c.id == entry.key,
         orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
       );
       return PieChartSectionData(
         color: cat.color,
         value: entry.value,
-        title: '${((entry.value / _totalExpenses) * 100).toStringAsFixed(1)}%',
+        title: '${((entry.value / _activeTotalExpenses) * 100).toStringAsFixed(1)}%',
         radius: 50,
         titleStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white),
       );
@@ -659,8 +742,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   List<Widget> _buildLegend() {
-    return _categoryTotals.entries.map((entry) {
-      final cat = _categories.firstWhere(
+    return _activeCategoryTotals.entries.map((entry) {
+      final cat = _activeCategories.firstWhere(
         (c) => c.id == entry.key,
         orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
       );
@@ -681,7 +764,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Expanded(child: Text(cat.name, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)),
             Text(_formatCurrency(entry.value), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
             const SizedBox(width: 4),
-            Text('(${((entry.value / _totalExpenses) * 100).toStringAsFixed(1)}%)', style: TextStyle(fontSize: 10, color: AppTheme.getTextMuted(context))),
+            Text('(${((entry.value / _activeTotalExpenses) * 100).toStringAsFixed(1)}%)', style: TextStyle(fontSize: 10, color: AppTheme.getTextMuted(context))),
           ],
         ),
       );
@@ -749,6 +832,229 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ExportExpensesDialog extends StatefulWidget {
+  final Future<void> Function(DateTime startDate, DateTime endDate, String customName) onExport;
+
+  const _ExportExpensesDialog({required this.onExport});
+
+  @override
+  State<_ExportExpensesDialog> createState() => _ExportExpensesDialogState();
+}
+
+class _ExportExpensesDialogState extends State<_ExportExpensesDialog> {
+  late DateTime _startDate;
+  late DateTime _endDate;
+  final TextEditingController _nameController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _endDate = DateTime(now.year, now.month, now.day);
+    _startDate = _endDate.subtract(const Duration(days: 30));
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  void _selectPreviousMonth() {
+    final now = DateTime.now();
+    setState(() {
+      _startDate = DateTime(now.year, now.month - 1, 1);
+      _endDate = DateTime(now.year, now.month, 0);
+      if (_nameController.text.trim().isEmpty) {
+        _nameController.text = 'expenses_${DateFormat('yyyy_MM').format(_startDate)}';
+      }
+    });
+  }
+
+  void _selectLast30Days() {
+    final now = DateTime.now();
+    setState(() {
+      _endDate = DateTime(now.year, now.month, now.day);
+      _startDate = _endDate.subtract(const Duration(days: 30));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: const Text('Export Expenses'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  label: const Text('Previous Month'),
+                  onPressed: _selectPreviousMonth,
+                ),
+                ActionChip(
+                  label: const Text('Last 30 Days'),
+                  onPressed: _selectLast30Days,
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text('Report Name (Optional)', style: TextStyle(color: AppTheme.getTextMuted(context))),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _nameController,
+              decoration: const InputDecoration(
+                hintText: 'e.g. October_2026',
+                suffixText: '.xlsx',
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text('Start Date', style: TextStyle(color: AppTheme.getTextMuted(context))),
+            const SizedBox(height: 8),
+            InkWell(
+              onTap: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: _startDate,
+                  firstDate: DateTime(2000),
+                  lastDate: now,
+                );
+                if (picked != null) {
+                  setState(() {
+                    _startDate = picked;
+                    if (_endDate.isBefore(_startDate)) {
+                      _endDate = _startDate;
+                    }
+                  });
+                }
+              },
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.calendar_today, size: 16, color: AppTheme.getTextMuted(context)),
+                    const SizedBox(width: 8),
+                    Text(DateFormat('dd MMM yyyy').format(_startDate)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text('End Date', style: TextStyle(color: AppTheme.getTextMuted(context))),
+            const SizedBox(height: 8),
+            InkWell(
+              onTap: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: _endDate.isBefore(_startDate) ? _startDate : _endDate,
+                  firstDate: _startDate,
+                  lastDate: now,
+                );
+                if (picked != null) {
+                  setState(() => _endDate = picked);
+                }
+              },
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.calendar_today, size: 16, color: AppTheme.getTextMuted(context)),
+                    const SizedBox(width: 8),
+                    Text(DateFormat('dd MMM yyyy').format(_endDate)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
+        ),
+        ElevatedButton(
+          onPressed: () async {
+            final start = _startDate;
+            final end = _endDate;
+            final name = _nameController.text;
+            Navigator.pop(context);
+            await widget.onExport(start, end, name);
+          },
+          child: const Text('Export'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RenameReportDialog extends StatefulWidget {
+  final String initialName;
+
+  const _RenameReportDialog({required this.initialName});
+
+  @override
+  State<_RenameReportDialog> createState() => _RenameReportDialogState();
+}
+
+class _RenameReportDialogState extends State<_RenameReportDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: const Text('Rename Report'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: 'Enter report name',
+          suffixText: '.xlsx',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Rename'),
+        ),
+      ],
     );
   }
 }

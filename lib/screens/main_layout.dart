@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:quick_actions/quick_actions.dart';
 import 'package:intl/intl.dart';
 import '../theme.dart';
@@ -16,7 +17,10 @@ class MainLayout extends StatefulWidget {
 }
 
 class _MainLayoutState extends State<MainLayout> {
+  static const MethodChannel _shortcutChannel = MethodChannel('com.example.paisa_pulse/shortcuts');
+
   int _currentIndex = 0;
+  bool _isAddExpenseDialogOpen = false;
 
   final List<Widget> _screens = [];
   List<ExpenseCategory> _cachedCategories = [];
@@ -31,6 +35,7 @@ class _MainLayoutState extends State<MainLayout> {
     ]);
     _preloadExpenseCategories();
     _setupQuickActions();
+    _setupPinnedShortcuts();
   }
 
   Future<void> _preloadExpenseCategories() async {
@@ -53,29 +58,43 @@ class _MainLayoutState extends State<MainLayout> {
     });
   }
 
-  Future<void> _showAddExpenseSheet() async {
-    final freshCategories = await DatabaseHelper.instance.readAllCategories();
+  void _openAddExpenseFromShortcut() {
     if (!mounted) return;
-    setState(() {
-      _cachedCategories = freshCategories;
-    });
+    if (_currentIndex != 1) {
+      _onItemTapped(1);
+    }
+    _showAddExpenseSheet();
+  }
 
-    showDialog(
-      context: context,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        child: _AddExpenseSheet(
-          onAdded: () {
-            setState(() {
-              _screens[0] = DashboardScreen(key: UniqueKey(), onViewAllPressed: () => _onItemTapped(1));
-              _screens[1] = ExpensesScreen(key: UniqueKey());
-              _screens[2] = CategoriesScreen(key: UniqueKey());
-            });
-          },
-          initialCategories: _cachedCategories,
+  Future<void> _showAddExpenseSheet() async {
+    if (_isAddExpenseDialogOpen) return;
+    _isAddExpenseDialogOpen = true;
+    try {
+      final freshCategories = await DatabaseHelper.instance.readAllCategories();
+      if (!mounted) return;
+      setState(() {
+        _cachedCategories = freshCategories;
+      });
+
+      await showDialog(
+        context: context,
+        builder: (context) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: _AddExpenseSheet(
+            onAdded: () {
+              setState(() {
+                _screens[0] = DashboardScreen(key: UniqueKey(), onViewAllPressed: () => _onItemTapped(1));
+                _screens[1] = ExpensesScreen(key: UniqueKey());
+                _screens[2] = CategoriesScreen(key: UniqueKey());
+              });
+            },
+            initialCategories: _cachedCategories,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _isAddExpenseDialogOpen = false;
+    }
   }
 
   void _setupQuickActions() {
@@ -83,7 +102,7 @@ class _MainLayoutState extends State<MainLayout> {
     quickActions.initialize((String shortcutType) {
       if (shortcutType == 'add_expense') {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          _showAddExpenseSheet();
+          _openAddExpenseFromShortcut();
         });
       }
     });
@@ -95,6 +114,27 @@ class _MainLayoutState extends State<MainLayout> {
         icon: 'add_icon',
       ),
     ]);
+  }
+
+  Future<void> _setupPinnedShortcuts() async {
+    _shortcutChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onShortcutAction' && call.arguments == 'add_expense') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _openAddExpenseFromShortcut();
+        });
+      }
+    });
+
+    try {
+      final initialAction = await _shortcutChannel.invokeMethod<String>('getInitialShortcutAction');
+      if (initialAction == 'add_expense') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _openAddExpenseFromShortcut();
+        });
+      }
+    } on MissingPluginException {
+      // Platform shortcut channel is unavailable on non-Android targets and tests.
+    }
   }
 
   @override

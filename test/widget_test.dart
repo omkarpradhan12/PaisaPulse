@@ -1,3 +1,4 @@
+import 'package:excel/excel.dart' as excel_pkg;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:paisa_pulse/database/db_helper.dart';
 import 'package:paisa_pulse/main.dart';
 import 'package:paisa_pulse/models.dart';
+import 'package:paisa_pulse/services/export_service.dart';
 import 'package:paisa_pulse/theme.dart';
 
 class FakeDatabaseHelper extends DatabaseHelper {
@@ -129,6 +131,12 @@ void main() {
         .setMockMethodCallHandler(quickActionsChannel, (call) async {
       return null;
     });
+
+    const shortcutChannel = MethodChannel('com.example.paisa_pulse/shortcuts');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shortcutChannel, (call) async {
+      return null;
+    });
   });
 
   tearDown(() {
@@ -162,6 +170,52 @@ void main() {
     expect(decodedExp.amount, 499.0);
     expect(decodedExp.date, now);
     expect(decodedExp.note, 'Flutter book');
+  });
+
+  test('ExportService sanitizes filenames and parses Excel bytes for dashboard visuals', () {
+    expect(ExportService.sanitizeFileStem('  Oct: 2026 / Report.xlsx  '), 'Oct_2026_Report');
+
+    final book = excel_pkg.Excel.createExcel();
+    final sheet = book['Expenses'];
+    book.setDefaultSheet('Expenses');
+    if (book.sheets.containsKey('Sheet1')) {
+      book.delete('Sheet1');
+    }
+
+    sheet.appendRow([
+      excel_pkg.TextCellValue('ID'),
+      excel_pkg.TextCellValue('Category'),
+      excel_pkg.TextCellValue('Amount'),
+      excel_pkg.TextCellValue('Date'),
+      excel_pkg.TextCellValue('Note'),
+    ]);
+    sheet.appendRow([
+      excel_pkg.IntCellValue(1),
+      excel_pkg.TextCellValue('Food'),
+      excel_pkg.DoubleCellValue(1200),
+      excel_pkg.TextCellValue('2026-10-31T19:00:00.000'),
+      excel_pkg.TextCellValue('Dinner'),
+    ]);
+    sheet.appendRow([
+      excel_pkg.IntCellValue(2),
+      excel_pkg.TextCellValue('ArchivedTravel'),
+      excel_pkg.DoubleCellValue(800),
+      excel_pkg.TextCellValue('2026-10-15T10:00:00.000'),
+      excel_pkg.TextCellValue('Train ticket'),
+    ]);
+
+    final savedBytes = book.save()!;
+    final parsed = ExportService.parseExcelBytes(
+      Uint8List.fromList(savedBytes),
+      fakeDb.categories,
+    );
+
+    expect(parsed, isNotNull);
+    expect(parsed!.rowCount, 2);
+    expect(parsed.totalAmount, 2000);
+    expect(parsed.expenses.first.note, 'Dinner');
+    expect(parsed.categories.any((c) => c.name == 'ArchivedTravel'), isTrue);
+    expect(parsed.categoryTotals[1], 1200);
   });
 
   testWidgets('Category creation, expense CRUD, deletion failsafe, and dashboard sync',

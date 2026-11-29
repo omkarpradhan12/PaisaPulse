@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Wallet card inside 66dp safe zone (x: 27..81, y: 33..75) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34,33h40c3.87,0 7,3.13 7,7v28c0,3.87 -3.13,7 -7,7H34c-3.87,0 -7,-3.13 -7,-7V40C27,36.13 30.13,33 34,33z" />
+    <!-- Wallet clasp -->
+    <path
+        android:fillColor="#FF0F121B"
+        android:pathData="M62,48h20c1.66,0 3,1.34 3,3v6c0,1.66 -1.34,3 -3,3H62c-3.31,0 -6,-2.69 -6,-6v0C56,50.69 58.69,48 62,48z" />
+    <path
+        android:fillColor="#FF00C458"
+        android:pathData="M63,54m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+    <!-- Pulse line -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M33,55h6l4,-10l5,18l4,-10l3,2"
+        android:strokeColor="#FF00C458"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.8" />
+</vector>

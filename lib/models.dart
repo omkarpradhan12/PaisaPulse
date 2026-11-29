@@ -1,6 +1,33 @@
 import 'package:flutter/material.dart';
 
 class ExpenseCategory {
+  static const List<IconData> availableIcons = [
+    Icons.restaurant,
+    Icons.local_drink,
+    Icons.tv,
+    Icons.shopping_cart,
+    Icons.directions_transit,
+    Icons.directions_car,
+    Icons.flight,
+    Icons.home,
+    Icons.local_offer,
+    Icons.favorite,
+    Icons.fitness_center,
+    Icons.card_giftcard,
+    Icons.menu_book,
+    Icons.pets,
+    Icons.savings,
+    Icons.trending_up,
+    Icons.account_balance_wallet,
+    Icons.more_horiz,
+  ];
+
+  static final Map<int, IconData> _iconByCodePoint = {
+    for (final icon in availableIcons) icon.codePoint: icon,
+    Icons.error.codePoint: Icons.error,
+    Icons.category.codePoint: Icons.category,
+  };
+
   final int? id;
   final String name;
   final int colorValue;
@@ -16,7 +43,7 @@ class ExpenseCategory {
   });
 
   Color get color => Color(colorValue);
-  IconData get icon => IconData(iconCodePoint, fontFamily: iconFontFamily ?? 'MaterialIcons');
+  IconData get icon => _iconByCodePoint[iconCodePoint] ?? Icons.category;
 
   Map<String, dynamic> toMap() {
     return {
