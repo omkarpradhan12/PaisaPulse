@@ -4,10 +4,14 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 
 ## Screenshots
 
-### Dashboard (Dark & Light Themes)
-| Dashboard (Dark Mode) | Dashboard (Light Mode) | Export Date Range |
+### Dashboard (Themes & Chart Modes)
+| Dashboard (Dark Mode) | Dashboard (Light Mode) | Category Bar Chart |
 | :---: | :---: | :---: |
-| <img src="ss/dashboard_dark.png" width="260" alt="Dashboard Dark Mode" /> | <img src="ss/dashboard_light.png" width="260" alt="Dashboard Light Mode" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> |
+| <img src="ss/dashboard_dark.png" width="260" alt="Dashboard Dark Mode" /> | <img src="ss/dashboard_light.png" width="260" alt="Dashboard Light Mode" /> | <img src="ss/dashboard_bar.png" width="260" alt="Category Bar Chart" /> |
+
+| Daily Spend Trend | Export Date Range | Loaded `.xlsx` Report Editor |
+| :---: | :---: | :---: |
+| <img src="ss/dashboard_trend.png" width="260" alt="Daily Spend Trend Chart" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> | <img src="ss/report_editor.png" width="260" alt="Loaded Report Editor" /> |
 
 ### Expenses & Quick Entry
 | Expenses List & Filters | Add Expense Dialog |
@@ -58,7 +62,7 @@ lib/
 │   └── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
 └── screens/
     ├── main_layout.dart          # Bottom navigation shell, centered FAB, Quick Actions, Add Expense dialog
-    ├── dashboard_screen.dart     # Summary cards, pie chart, theme toggle, exported reports viewer & editor
+    ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & sharing
     ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
     └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
 └── widgets/
