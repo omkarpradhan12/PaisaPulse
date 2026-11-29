@@ -27,7 +27,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Interactive **Pie Chart** (`fl_chart`) with category percentages and a full breakdown legend underneath.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
-  - **Exported Reports Viewer & Management** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, switch back to live data anytime, and rename or delete saved reports.
+  - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, switch back to live data anytime, and rename or delete saved reports.
 
 - **Expense Management**
   - Add, edit, and delete expenses with amount (`₹`), category, optional note, and date.
@@ -58,9 +58,11 @@ lib/
 │   └── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
 └── screens/
     ├── main_layout.dart          # Bottom navigation shell, centered FAB, Quick Actions, Add Expense dialog
-    ├── dashboard_screen.dart     # Summary cards, pie chart, theme toggle, exported reports viewer
+    ├── dashboard_screen.dart     # Summary cards, pie chart, theme toggle, exported reports viewer & editor
     ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
     └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
+└── widgets/
+    └── expense_editor_dialog.dart # Shared dialog for editing live expenses and .xlsx report records
 ss/                               # App screenshots used in README previews
 ```
 

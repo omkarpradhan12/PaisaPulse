@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
+import '../widgets/expense_editor_dialog.dart';
 
 class ExpensesScreen extends StatefulWidget {
   const ExpensesScreen({super.key});
@@ -394,7 +395,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   void _showEditExpenseDialog(ExpenseItem expense) {
     showDialog(
       context: context,
-      builder: (context) => _EditExpenseDialog(
+      builder: (context) => ExpenseEditorDialog(
+        title: 'Edit Expense',
         expense: expense,
         categories: _categories,
         onSaved: (updated) async {
@@ -417,123 +419,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
         child: Icon(icon, color: color, size: 18),
       ),
-    );
-  }
-}
-
-class _EditExpenseDialog extends StatefulWidget {
-  final ExpenseItem expense;
-  final List<ExpenseCategory> categories;
-  final Future<void> Function(ExpenseItem updated) onSaved;
-
-  const _EditExpenseDialog({
-    required this.expense,
-    required this.categories,
-    required this.onSaved,
-  });
-
-  @override
-  State<_EditExpenseDialog> createState() => _EditExpenseDialogState();
-}
-
-class _EditExpenseDialogState extends State<_EditExpenseDialog> {
-  late final TextEditingController _amountController;
-  late final TextEditingController _noteController;
-  late int _selectedCategoryId;
-  late DateTime _selectedDate;
-
-  @override
-  void initState() {
-    super.initState();
-    _amountController = TextEditingController(text: widget.expense.amount.toString());
-    _noteController = TextEditingController(text: widget.expense.note);
-    _selectedCategoryId = widget.categories.any((c) => c.id == widget.expense.categoryId)
-        ? widget.expense.categoryId
-        : (widget.categories.isNotEmpty ? widget.categories.first.id! : widget.expense.categoryId);
-    _selectedDate = widget.expense.date;
-  }
-
-  @override
-  void dispose() {
-    _amountController.dispose();
-    _noteController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AppTheme.getCardColor(context),
-      title: const Text('Edit Expense'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _amountController,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Amount', prefixText: '₹ '),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<int>(
-              initialValue: widget.categories.any((c) => c.id == _selectedCategoryId) ? _selectedCategoryId : null,
-              decoration: const InputDecoration(labelText: 'Category'),
-              dropdownColor: AppTheme.getCardColor(context),
-              items: widget.categories.map((c) => DropdownMenuItem(value: c.id, child: Text(c.name))).toList(),
-              onChanged: (val) {
-                if (val != null) {
-                  setState(() => _selectedCategoryId = val);
-                }
-              },
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _noteController,
-              decoration: const InputDecoration(labelText: 'Note (Optional)'),
-            ),
-            const SizedBox(height: 12),
-            InkWell(
-              onTap: () async {
-                final picked = await showDatePicker(
-                  context: context,
-                  initialDate: _selectedDate,
-                  firstDate: DateTime(2000),
-                  lastDate: DateTime(2100),
-                );
-                if (picked != null) {
-                  setState(() => _selectedDate = picked);
-                }
-              },
-              child: InputDecorator(
-                decoration: const InputDecoration(labelText: 'Date'),
-                child: Text(DateFormat('dd MMM yyyy').format(_selectedDate)),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
-        ),
-        ElevatedButton(
-          onPressed: () async {
-            final amount = double.tryParse(_amountController.text.trim());
-            if (amount == null) return;
-            final updated = ExpenseItem(
-              id: widget.expense.id,
-              categoryId: _selectedCategoryId,
-              amount: amount,
-              date: _selectedDate,
-              note: _noteController.text.trim(),
-            );
-            await widget.onSaved(updated);
-            if (context.mounted) Navigator.pop(context);
-          },
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }

@@ -133,10 +133,10 @@ class ExportService {
     List<ExpenseCategory> existingCategories,
   ) async {
     final file = File(filePath);
-    if (!await file.exists()) {
+    if (!file.existsSync()) {
       return null;
     }
-    final bytes = await file.readAsBytes();
+    final bytes = file.readAsBytesSync();
     return parseExcelBytes(bytes, existingCategories);
   }
 
@@ -214,6 +214,75 @@ class ExportService {
     );
   }
 
+  static Future<ParsedExportedReport> saveExportedReport(
+    String filePath,
+    List<ExpenseItem> expenses,
+    List<ExpenseCategory> reportCategories,
+    List<ExpenseCategory> liveCategories,
+  ) async {
+    final file = File(filePath);
+    if (!file.existsSync()) {
+      throw const FileSystemException('Exported report file does not exist');
+    }
+
+    final bytes = buildExcelBytesFromItems(expenses, reportCategories);
+    if (bytes == null) {
+      throw StateError('Failed to encode Excel report');
+    }
+
+    file.writeAsBytesSync(bytes, flush: true);
+    return parseExcelBytes(Uint8List.fromList(bytes), liveCategories) ??
+        ParsedExportedReport(
+          expenses: const [],
+          categories: List<ExpenseCategory>.from(liveCategories),
+          categoryTotals: const {},
+          totalAmount: 0,
+          rowCount: 0,
+        );
+  }
+
+  static List<int>? buildExcelBytesFromItems(
+    List<ExpenseItem> expenses,
+    List<ExpenseCategory> categories,
+  ) {
+    final categoryNamesById = <int, String>{
+      for (final cat in categories)
+        if (cat.id != null) cat.id!: cat.name,
+    };
+
+    var maxId = 0;
+    for (final exp in expenses) {
+      if (exp.id != null && exp.id! > maxId) {
+        maxId = exp.id!;
+      }
+    }
+    var nextId = maxId + 1;
+    final usedIds = <int>{};
+
+    final sorted = List<ExpenseItem>.from(expenses)
+      ..sort((a, b) => a.date.compareTo(b.date));
+
+    final rows = sorted.map((exp) {
+      var id = exp.id;
+      if (id == null || id <= 0 || usedIds.contains(id)) {
+        id = nextId++;
+      }
+      usedIds.add(id);
+
+      final catName =
+          categoryNamesById[exp.categoryId] ?? exp.category?.name ?? 'Unknown';
+      return (
+        id: id,
+        categoryName: catName,
+        amount: exp.amount,
+        isoDate: exp.date.toIso8601String(),
+        note: exp.note,
+      );
+    }).toList();
+
+    return _encodeExpenseRows(rows);
+  }
+
   static Future<String> renameExportedReport(String oldPath, String newName) async {
     final file = File(oldPath);
     if (!await file.exists()) {
@@ -268,6 +337,22 @@ class ExportService {
     List<Map<String, Object?>> expenses,
     Map<int, String> categoriesMap,
   ) {
+    final rows = expenses.map((expense) {
+      final categoryName = categoriesMap[expense['categoryId'] as int] ?? 'Unknown';
+      return (
+        id: expense['id'] as int,
+        categoryName: categoryName,
+        amount: (expense['amount'] as num).toDouble(),
+        isoDate: expense['date'] as String,
+        note: (expense['note'] as String?) ?? '',
+      );
+    }).toList();
+    return _encodeExpenseRows(rows);
+  }
+
+  static List<int>? _encodeExpenseRows(
+    List<({int id, String categoryName, double amount, String isoDate, String note})> rows,
+  ) {
     final excel = Excel.createExcel();
     final sheetObject = excel['Expenses'];
     excel.setDefaultSheet('Expenses');
@@ -283,14 +368,13 @@ class ExportService {
       TextCellValue('Note'),
     ]);
 
-    for (final expense in expenses) {
-      final categoryName = categoriesMap[expense['categoryId'] as int] ?? 'Unknown';
+    for (final row in rows) {
       sheetObject.appendRow([
-        IntCellValue(expense['id'] as int),
-        TextCellValue(categoryName),
-        DoubleCellValue((expense['amount'] as num).toDouble()),
-        TextCellValue(expense['date'] as String),
-        TextCellValue((expense['note'] as String?) ?? ''),
+        IntCellValue(row.id),
+        TextCellValue(row.categoryName),
+        DoubleCellValue(row.amount),
+        TextCellValue(row.isoDate),
+        TextCellValue(row.note),
       ]);
     }
 
