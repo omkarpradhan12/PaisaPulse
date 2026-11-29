@@ -4,10 +4,14 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 
 ## Screenshots
 
-### Dashboard (Dark & Light Themes)
-| Dashboard (Dark Mode) | Dashboard (Light Mode) | Export Date Range |
+### Dashboard (Themes & Chart Modes)
+| Dashboard (Dark Mode) | Dashboard (Light Mode) | Category Bar Chart |
 | :---: | :---: | :---: |
-| <img src="ss/dashboard_dark.png" width="260" alt="Dashboard Dark Mode" /> | <img src="ss/dashboard_light.png" width="260" alt="Dashboard Light Mode" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> |
+| <img src="ss/dashboard_dark.png" width="260" alt="Dashboard Dark Mode" /> | <img src="ss/dashboard_light.png" width="260" alt="Dashboard Light Mode" /> | <img src="ss/dashboard_bar.png" width="260" alt="Category Bar Chart" /> |
+
+| Daily Spend Trend | Export Date Range | Loaded `.xlsx` Report Editor |
+| :---: | :---: | :---: |
+| <img src="ss/dashboard_trend.png" width="260" alt="Daily Spend Trend Chart" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> | <img src="ss/report_editor.png" width="260" alt="Loaded Report Editor" /> |
 
 ### Expenses & Quick Entry
 | Expenses List & Filters | Add Expense Dialog |
@@ -24,7 +28,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 - **Dashboard Overview**
   - Customizable greeting name (defaults to `Spendthrift`, saved locally via `SharedPreferences`).
   - Summary cards for **Total Expenses** (`₹`), **Transactions** count, and **Average Expense**.
-  - Interactive **Pie Chart** (`fl_chart`) with category percentages and a full breakdown legend underneath.
+  - Interactive **Expenses Overview Charts** (`fl_chart`) with **Pie**, **Category Bar**, and **Daily Spend Trend** views (persisted via `SharedPreferences`) plus a full breakdown legend underneath.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
   - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
@@ -36,7 +40,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.
 
 - **Category Management**
-  - Create, edit, and delete custom categories with icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
+  - Create, edit, and delete custom categories with 50+ icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
   - Displays live transaction counts per category.
   - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing expenses.
 
@@ -58,7 +62,7 @@ lib/
 │   └── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
 └── screens/
     ├── main_layout.dart          # Bottom navigation shell, centered FAB, Quick Actions, Add Expense dialog
-    ├── dashboard_screen.dart     # Summary cards, pie chart, theme toggle, exported reports viewer & editor
+    ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & sharing
     ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
     └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
 └── widgets/

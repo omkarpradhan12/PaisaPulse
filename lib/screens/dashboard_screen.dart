@@ -15,6 +15,8 @@ import '../widgets/expense_editor_dialog.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+enum DashboardChartType { pie, bar, trend }
+
 class ExportedReport {
   final String fileName;
   final String path;
@@ -42,12 +44,14 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingObserver {
   final _dbHelper = DatabaseHelper.instance;
+  List<ExpenseItem> _allLiveExpenses = [];
   List<ExpenseItem> _recentExpenses = [];
   List<ExpenseCategory> _categories = [];
   double _totalExpenses = 0;
   int _transactionCount = 0;
   Map<int, double> _categoryTotals = {};
   String _userName = 'Spendthrift';
+  DashboardChartType _chartType = DashboardChartType.pie;
   List<ExportedReport> _exportedReports = [];
   ExportedReport? _selectedExportedReport;
   ParsedExportedReport? _loadedReportData;
@@ -59,6 +63,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   double get _activeAvgExpense => _activeTransactionCount > 0 ? _activeTotalExpenses / _activeTransactionCount : 0;
   Map<int, double> get _activeCategoryTotals => _isViewingReport ? _loadedReportData!.categoryTotals : _categoryTotals;
   List<ExpenseCategory> get _activeCategories => _isViewingReport ? _loadedReportData!.categories : _categories;
+  List<ExpenseItem> get _activeAllExpenses => _isViewingReport ? _loadedReportData!.expenses : _allLiveExpenses;
   List<ExpenseItem> get _activeRecentExpenses => _isViewingReport
       ? (_showAllReportTransactions ? _loadedReportData!.expenses : _loadedReportData!.expenses.take(4).toList())
       : _recentExpenses;
@@ -67,7 +72,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadUserName();
+    _loadPreferences();
     _loadData();
   }
 
@@ -88,11 +93,26 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     }
   }
 
-  Future<void> _loadUserName() async {
+  Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedChart = prefs.getString('dashboardChartType');
+    final chartType = DashboardChartType.values.firstWhere(
+      (type) => type.name == savedChart,
+      orElse: () => DashboardChartType.pie,
+    );
+    if (!mounted) return;
     setState(() {
       _userName = prefs.getString('userName') ?? 'Spendthrift';
+      _chartType = chartType;
     });
+  }
+
+  Future<void> _setChartType(DashboardChartType type) async {
+    setState(() {
+      _chartType = type;
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('dashboardChartType', type.name);
   }
 
   Future<void> _updateUserName(String newName) async {
@@ -151,6 +171,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
     setState(() {
       _categories = categories;
+      _allLiveExpenses = expenses;
       _recentExpenses = expenses.take(4).toList();
       _totalExpenses = total;
       _transactionCount = expenses.length;
@@ -794,34 +815,19 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               const SizedBox(height: 24),
 
               // Chart Section
-              const Text('Expenses Overview', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Expenses Overview', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  _buildChartTypeSelector(),
+                ],
+              ),
               const SizedBox(height: 16),
               if (_activeTotalExpenses > 0)
                 Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(
-                      height: 200,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          PieChart(
-                            PieChartData(
-                              sectionsSpace: 0,
-                              centerSpaceRadius: 40,
-                              sections: _buildChartSections(),
-                            ),
-                          ),
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(_formatCurrency(_activeTotalExpenses), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                              Text('Total', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
+                    _buildActiveChart(),
                     const SizedBox(height: 16),
                     ListView(
                       shrinkWrap: true,
@@ -960,12 +966,400 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     );
   }
 
+  Widget _buildChartTypeSelector() {
+    const options = [
+      (type: DashboardChartType.pie, icon: Icons.pie_chart_outline, label: 'Pie'),
+      (type: DashboardChartType.bar, icon: Icons.bar_chart_rounded, label: 'Bar'),
+      (type: DashboardChartType.trend, icon: Icons.show_chart_rounded, label: 'Trend'),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: options.map((option) {
+          final isSelected = _chartType == option.type;
+          return InkWell(
+            onTap: () => _setChartType(option.type),
+            borderRadius: BorderRadius.circular(7),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? AppTheme.primaryGreen.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    option.icon,
+                    size: 15,
+                    color: isSelected
+                        ? AppTheme.primaryGreen
+                        : AppTheme.getTextMuted(context),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    option.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                      color: isSelected
+                          ? AppTheme.primaryGreen
+                          : AppTheme.getTextMuted(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildActiveChart() {
+    return switch (_chartType) {
+      DashboardChartType.pie => _buildPieChart(),
+      DashboardChartType.bar => _buildCategoryBarChart(),
+      DashboardChartType.trend => _buildDailyTrendChart(),
+    };
+  }
+
+  Widget _buildPieChart() {
+    return SizedBox(
+      height: 200,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          PieChart(
+            PieChartData(
+              sectionsSpace: 0,
+              centerSpaceRadius: 40,
+              sections: _buildChartSections(),
+            ),
+          ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _formatCurrency(_activeTotalExpenses),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              Text(
+                'Total',
+                style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatCompactCurrency(double amount) {
+    if (amount >= 100000) {
+      return '₹${(amount / 100000).toStringAsFixed(1)}L';
+    }
+    if (amount >= 1000) {
+      return '₹${(amount / 1000).toStringAsFixed(amount % 1000 == 0 ? 0 : 1)}k';
+    }
+    return '₹${amount.toInt()}';
+  }
+
+  ExpenseCategory _resolveCategory(int categoryId) {
+    return _activeCategories.firstWhere(
+      (c) => c.id == categoryId,
+      orElse: () => ExpenseCategory(
+        name: 'Unknown',
+        colorValue: 0xFF9E9E9E,
+        iconCodePoint: Icons.error.codePoint,
+      ),
+    );
+  }
+
+  Widget _buildCategoryBarChart() {
+    final entries = _activeCategoryTotals.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final maxAmount = entries.isEmpty
+        ? 100.0
+        : entries.map((e) => e.value).reduce((a, b) => a > b ? a : b);
+    final maxY = maxAmount <= 0 ? 100.0 : maxAmount * 1.2;
+    final rodWidth = entries.length > 6 ? 14.0 : 22.0;
+
+    return Container(
+      height: 220,
+      padding: const EdgeInsets.fromLTRB(8, 16, 12, 8),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: BarChart(
+        BarChartData(
+          alignment: BarChartAlignment.spaceAround,
+          maxY: maxY,
+          gridData: FlGridData(
+            show: true,
+            drawVerticalLine: false,
+            getDrawingHorizontalLine: (_) => FlLine(
+              color: AppTheme.getBorderColor(context),
+              strokeWidth: 1,
+            ),
+          ),
+          borderData: FlBorderData(show: false),
+          barTouchData: BarTouchData(
+            enabled: true,
+            touchTooltipData: BarTouchTooltipData(
+              getTooltipColor: (_) => AppTheme.getCardColor(context),
+              tooltipBorder: BorderSide(color: AppTheme.getBorderColor(context)),
+              getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                final cat = _resolveCategory(entries[group.x].key);
+                return BarTooltipItem(
+                  '${cat.name}\n${_formatCurrency(rod.toY)}',
+                  TextStyle(
+                    color: AppTheme.getTextMain(context),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                  ),
+                );
+              },
+            ),
+          ),
+          titlesData: FlTitlesData(
+            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            leftTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 48,
+                getTitlesWidget: (value, meta) {
+                  if (value == meta.max) return const SizedBox.shrink();
+                  return SideTitleWidget(
+                    meta: meta,
+                    child: Text(
+                      _formatCompactCurrency(value),
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 10,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            bottomTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 28,
+                getTitlesWidget: (value, meta) {
+                  final idx = value.toInt();
+                  if (idx < 0 || idx >= entries.length) {
+                    return const SizedBox.shrink();
+                  }
+                  final name = _resolveCategory(entries[idx].key).name;
+                  final shortName = name.length > 7 ? '${name.substring(0, 6)}…' : name;
+                  return SideTitleWidget(
+                    meta: meta,
+                    space: 6,
+                    child: Text(
+                      shortName,
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 10,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          barGroups: entries.asMap().entries.map((entry) {
+            final idx = entry.key;
+            final cat = _resolveCategory(entry.value.key);
+            return BarChartGroupData(
+              x: idx,
+              barRods: [
+                BarChartRodData(
+                  toY: entry.value.value,
+                  color: cat.color,
+                  width: rodWidth,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                ),
+              ],
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDailyTrendChart() {
+    final totalsByDay = <DateTime, double>{};
+    for (final exp in _activeAllExpenses) {
+      final day = DateTime(exp.date.year, exp.date.month, exp.date.day);
+      totalsByDay[day] = (totalsByDay[day] ?? 0) + exp.amount;
+    }
+
+    final dailyEntries = totalsByDay.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    if (dailyEntries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final maxAmount = dailyEntries
+        .map((e) => e.value)
+        .reduce((a, b) => a > b ? a : b);
+    final maxY = maxAmount <= 0 ? 100.0 : maxAmount * 1.2;
+    final spots = dailyEntries
+        .asMap()
+        .entries
+        .map((e) => FlSpot(e.key.toDouble(), e.value.value))
+        .toList();
+
+    final labelStep = dailyEntries.length <= 4
+        ? 1
+        : (dailyEntries.length / 4).ceil();
+
+    return Container(
+      height: 220,
+      padding: const EdgeInsets.fromLTRB(8, 16, 16, 8),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: LineChart(
+        LineChartData(
+          minX: dailyEntries.length == 1 ? -0.5 : 0,
+          maxX: dailyEntries.length == 1 ? 0.5 : (dailyEntries.length - 1).toDouble(),
+          minY: 0,
+          maxY: maxY,
+          gridData: FlGridData(
+            show: true,
+            drawVerticalLine: false,
+            getDrawingHorizontalLine: (_) => FlLine(
+              color: AppTheme.getBorderColor(context),
+              strokeWidth: 1,
+            ),
+          ),
+          borderData: FlBorderData(show: false),
+          lineTouchData: LineTouchData(
+            enabled: true,
+            touchTooltipData: LineTouchTooltipData(
+              getTooltipColor: (_) => AppTheme.getCardColor(context),
+              tooltipBorder: BorderSide(color: AppTheme.getBorderColor(context)),
+              getTooltipItems: (touchedSpots) {
+                return touchedSpots.map((spot) {
+                  final idx = spot.x.round();
+                  if (idx < 0 || idx >= dailyEntries.length) return null;
+                  final dateLabel = DateFormat('dd MMM').format(dailyEntries[idx].key);
+                  return LineTooltipItem(
+                    '$dateLabel\n${_formatCurrency(spot.y)}',
+                    TextStyle(
+                      color: AppTheme.getTextMain(context),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  );
+                }).toList();
+              },
+            ),
+          ),
+          titlesData: FlTitlesData(
+            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            leftTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 48,
+                getTitlesWidget: (value, meta) {
+                  if (value == meta.max) return const SizedBox.shrink();
+                  return SideTitleWidget(
+                    meta: meta,
+                    child: Text(
+                      _formatCompactCurrency(value),
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 10,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            bottomTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 28,
+                interval: 1,
+                getTitlesWidget: (value, meta) {
+                  if (value != value.roundToDouble()) {
+                    return const SizedBox.shrink();
+                  }
+                  final idx = value.toInt();
+                  if (idx < 0 || idx >= dailyEntries.length) {
+                    return const SizedBox.shrink();
+                  }
+                  final isEdge = idx == 0 || idx == dailyEntries.length - 1;
+                  final tooCloseToEnd = dailyEntries.length > 2 &&
+                      !isEdge &&
+                      (dailyEntries.length - 1 - idx) < (labelStep / 2);
+                  if ((!isEdge && idx % labelStep != 0) || tooCloseToEnd) {
+                    return const SizedBox.shrink();
+                  }
+                  return SideTitleWidget(
+                    meta: meta,
+                    space: 6,
+                    child: Text(
+                      DateFormat('d MMM').format(dailyEntries[idx].key),
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 10,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          lineBarsData: [
+            LineChartBarData(
+              spots: spots,
+              isCurved: dailyEntries.length > 2,
+              preventCurveOverShooting: true,
+              color: AppTheme.primaryGreen,
+              barWidth: 3,
+              isStrokeCapRound: true,
+              dotData: const FlDotData(show: true),
+              belowBarData: BarAreaData(
+                show: true,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    AppTheme.primaryGreen.withValues(alpha: 0.28),
+                    AppTheme.primaryGreen.withValues(alpha: 0.0),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   List<PieChartSectionData> _buildChartSections() {
     return _activeCategoryTotals.entries.map((entry) {
-      final cat = _activeCategories.firstWhere(
-        (c) => c.id == entry.key,
-        orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
-      );
+      final cat = _resolveCategory(entry.key);
       return PieChartSectionData(
         color: cat.color,
         value: entry.value,
@@ -978,10 +1372,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
   List<Widget> _buildLegend() {
     return _activeCategoryTotals.entries.map((entry) {
-      final cat = _activeCategories.firstWhere(
-        (c) => c.id == entry.key,
-        orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
-      );
+      final cat = _resolveCategory(entry.key);
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(

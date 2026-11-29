@@ -2,23 +2,68 @@ import 'package:flutter/material.dart';
 
 class ExpenseCategory {
   static const List<IconData> availableIcons = [
+    // Food & Dining
     Icons.restaurant,
     Icons.local_drink,
-    Icons.tv,
+    Icons.local_cafe,
+    Icons.fastfood,
+    Icons.bakery_dining,
+    Icons.local_bar,
+    // Groceries & Shopping
     Icons.shopping_cart,
+    Icons.shopping_bag,
+    Icons.storefront,
+    Icons.checkroom,
+    Icons.devices,
+    Icons.local_offer,
+    // Bills & Utilities
+    Icons.bolt,
+    Icons.water_drop,
+    Icons.wifi,
+    Icons.phone_android,
+    Icons.receipt_long,
+    Icons.subscriptions,
+    // Transport & Fuel
     Icons.directions_transit,
     Icons.directions_car,
+    Icons.two_wheeler,
+    Icons.local_gas_station,
+    Icons.local_taxi,
+    Icons.train,
     Icons.flight,
+    // Home & Family
     Icons.home,
-    Icons.local_offer,
-    Icons.favorite,
-    Icons.fitness_center,
-    Icons.card_giftcard,
-    Icons.menu_book,
+    Icons.cleaning_services,
+    Icons.build,
+    Icons.child_care,
     Icons.pets,
+    Icons.celebration,
+    // Health & Wellness
+    Icons.favorite,
+    Icons.local_hospital,
+    Icons.medication,
+    Icons.fitness_center,
+    Icons.spa,
+    // Education & Work
+    Icons.menu_book,
+    Icons.school,
+    Icons.work,
+    Icons.laptop_mac,
+    // Leisure & Travel
+    Icons.tv,
+    Icons.movie,
+    Icons.music_note,
+    Icons.sports_esports,
+    Icons.hotel,
+    // Finance & Other
+    Icons.account_balance_wallet,
+    Icons.credit_card,
+    Icons.currency_rupee,
+    Icons.payments,
     Icons.savings,
     Icons.trending_up,
-    Icons.account_balance_wallet,
+    Icons.card_giftcard,
+    Icons.volunteer_activism,
     Icons.more_horiz,
   ];
 
