@@ -140,6 +140,12 @@ void main() {
         .setMockMethodCallHandler(shortcutChannel, (call) async {
       return null;
     });
+
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      return 'dev.fluttercommunity.plus/share/success';
+    });
   });
 
   tearDown(() {
@@ -391,6 +397,24 @@ void main() {
 
     expect(find.text('Coffee beans'), findsNothing);
     expect(find.text('₹ 1,200'), findsWidgets);
+
+    // Confirm sharing invokes share_plus with the .xlsx file
+    MethodCall? capturedShareCall;
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      capturedShareCall = call;
+      return 'dev.fluttercommunity.plus/share/success';
+    });
+
+    await tester.ensureVisible(find.text('Share .xlsx'));
+    await tester.tap(find.text('Share .xlsx'));
+    await tester.pumpAndSettle();
+
+    expect(capturedShareCall?.method, 'share');
+    final shareArgs = Map<String, dynamic>.from(capturedShareCall!.arguments as Map);
+    expect(shareArgs['paths'], [reportPath]);
+    expect(shareArgs['subject'], 'expenses_export_2026_10.xlsx');
 
     // Confirm persistence on disk and isolation from live DB
     final persisted = await ExportService.loadExportedReport(reportPath, fakeDb.categories);

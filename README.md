@@ -27,7 +27,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Interactive **Pie Chart** (`fl_chart`) with category percentages and a full breakdown legend underneath.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
-  - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, switch back to live data anytime, and rename or delete saved reports.
+  - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
 
 - **Expense Management**
   - Add, edit, and delete expenses with amount (`₹`), category, optional note, and date.
@@ -106,4 +106,13 @@ Merging or pushing changes to the `main` branch triggers [`.github/workflows/rel
 3. Builds `app-release.apk` with `--build-name` and `--build-number`.
 4. Publishes a GitHub Release tagged `vX.Y.Z` with auto-generated release notes, `paisa-pulse-vX.Y.Z.apk`, and its `.sha256` checksum.
 
-> **Note:** `android/app/build.gradle.kts` currently signs `release` builds with the debug signing config for convenience. Before publishing to the Google Play Store, configure a dedicated upload/release keystore.
+### Release Signing Setup
+
+`android/app/build.gradle.kts` signs `release` builds with a persistent keystore when configured (and falls back to debug signing only when no keystore is provided):
+
+- **Local builds:** Copy `android/key.properties.example` to `android/key.properties` and point `storeFile` to your `.jks` keystore (both `*.jks` and `android/key.properties` are gitignored).
+- **GitHub Releases CI:** Add these repository secrets in **Settings → Secrets and variables → Actions**:
+  - `ANDROID_KEYSTORE_BASE64` (base64-encoded `.jks` file)
+  - `KEYSTORE_PASSWORD`
+  - `KEY_ALIAS`
+  - `KEY_PASSWORD`

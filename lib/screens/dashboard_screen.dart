@@ -12,6 +12,7 @@ import '../database/db_helper.dart';
 import '../services/export_service.dart';
 import '../main.dart';
 import '../widgets/expense_editor_dialog.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ExportedReport {
@@ -415,6 +416,43 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     }
   }
 
+  Future<void> _shareExportedReport(ExportedReport report) async {
+    final file = File(report.path);
+    if (!file.existsSync()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${report.fileName} could not be found'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+      return;
+    }
+
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile(
+              report.path,
+              mimeType:
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ),
+          ],
+          subject: report.fileName,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to share ${report.fileName}'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    }
+  }
+
   Future<void> _deleteExportedReport(ExportedReport report) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -536,16 +574,33 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
           ),
           const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: _addReportRecord,
-            icon: const Icon(Icons.add, size: 16, color: AppTheme.primaryGreen),
-            label: const Text('Add Record', style: TextStyle(color: AppTheme.primaryGreen)),
-            style: OutlinedButton.styleFrom(
-              side: BorderSide(color: AppTheme.primaryGreen.withValues(alpha: 0.6)),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _addReportRecord,
+                icon: const Icon(Icons.add, size: 16, color: AppTheme.primaryGreen),
+                label: const Text('Add Record', style: TextStyle(color: AppTheme.primaryGreen)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: AppTheme.primaryGreen.withValues(alpha: 0.6)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _shareExportedReport(_selectedExportedReport!),
+                icon: const Icon(Icons.share_outlined, size: 16, color: AppTheme.primaryGreen),
+                label: const Text('Share .xlsx', style: TextStyle(color: AppTheme.primaryGreen)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: AppTheme.primaryGreen.withValues(alpha: 0.6)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -606,13 +661,27 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
+                          icon: Icon(Icons.share_outlined, size: 18, color: AppTheme.primaryGreen),
+                          tooltip: 'Share report',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(),
+                          onPressed: () => _shareExportedReport(report),
+                        ),
+                        IconButton(
                           icon: Icon(Icons.edit_outlined, size: 18, color: AppTheme.getTextMuted(context)),
                           tooltip: 'Rename report',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(),
                           onPressed: () => _renameExportedReport(report),
                         ),
                         IconButton(
                           icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.primaryRed),
                           tooltip: 'Delete report',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(),
                           onPressed: () => _deleteExportedReport(report),
                         ),
                       ],
