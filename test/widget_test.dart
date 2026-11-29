@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:excel/excel.dart' as excel_pkg;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -137,6 +140,12 @@ void main() {
         .setMockMethodCallHandler(shortcutChannel, (call) async {
       return null;
     });
+
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      return 'dev.fluttercommunity.plus/share/success';
+    });
   });
 
   tearDown(() {
@@ -216,6 +225,203 @@ void main() {
     expect(parsed.expenses.first.note, 'Dinner');
     expect(parsed.categories.any((c) => c.name == 'ArchivedTravel'), isTrue);
     expect(parsed.categoryTotals[1], 1200);
+  });
+
+  test('ExportService saves edited report items back to Excel and re-parses cleanly', () async {
+    final tempDir = await Directory.systemTemp.createTemp('paisa_pulse_export_test_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final filePath = p.join(tempDir.path, 'expenses_export_2026_10.xlsx');
+    final archivedCat = ExpenseCategory(
+      id: -1,
+      name: 'ArchivedTravel',
+      colorValue: 0xFF1E88E5,
+      iconCodePoint: Icons.category.codePoint,
+    );
+    final initialBytes = ExportService.buildExcelBytesFromItems(
+      [
+        ExpenseItem(
+          id: 10,
+          categoryId: 1,
+          amount: 1200,
+          date: DateTime(2026, 10, 12),
+          note: 'Lunch',
+        ),
+        ExpenseItem(
+          id: 11,
+          categoryId: -1,
+          amount: 800,
+          date: DateTime(2026, 10, 15),
+          note: 'Cab',
+          category: archivedCat,
+        ),
+      ],
+      [...fakeDb.categories, archivedCat],
+    )!;
+    await File(filePath).writeAsBytes(initialBytes, flush: true);
+
+    final loaded = await ExportService.loadExportedReport(filePath, fakeDb.categories);
+    expect(loaded, isNotNull);
+    expect(loaded!.rowCount, 2);
+
+    // Edit existing item, drop the other, and add a newly forgotten item without an ID
+    final keptItem = loaded.expenses.firstWhere((e) => e.note == 'Cab');
+    final editedItem = ExpenseItem(
+      id: keptItem.id,
+      categoryId: keptItem.categoryId,
+      amount: 950,
+      date: keptItem.date,
+      note: 'Airport cab',
+      category: keptItem.category,
+    );
+    final addedItem = ExpenseItem(
+      categoryId: 2,
+      amount: 350,
+      date: DateTime(2026, 10, 20),
+      note: 'Metro card',
+    );
+
+    final saved = await ExportService.saveExportedReport(
+      filePath,
+      [editedItem, addedItem],
+      loaded.categories,
+      fakeDb.categories,
+    );
+
+    expect(saved.rowCount, 2);
+    expect(saved.totalAmount, 1300);
+    expect(saved.expenses.any((e) => e.note == 'Airport cab' && e.amount == 950), isTrue);
+    expect(saved.expenses.any((e) => e.note == 'Metro card' && (e.id ?? 0) > 11), isTrue);
+    expect(saved.expenses.any((e) => e.note == 'Lunch'), isFalse);
+
+    final reloaded = await ExportService.loadExportedReport(filePath, fakeDb.categories);
+    expect(reloaded!.totalAmount, 1300);
+    expect(reloaded.rowCount, 2);
+  });
+
+  testWidgets('Dashboard report editor adds, edits, and removes records in .xlsx report',
+      (WidgetTester tester) async {
+    final tempDir = Directory.systemTemp.createTempSync('paisa_pulse_widget_report_');
+    const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, (call) async {
+      return tempDir.path;
+    });
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    final reportPath = p.join(tempDir.path, 'expenses_export_2026_10.xlsx');
+    final initialBytes = ExportService.buildExcelBytesFromItems(
+      [
+        ExpenseItem(
+          id: 1,
+          categoryId: 1,
+          amount: 1000,
+          date: DateTime(2026, 10, 10),
+          note: 'Groceries',
+        ),
+      ],
+      fakeDb.categories,
+    )!;
+    File(reportPath).writeAsBytesSync(initialBytes, flush: true);
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Open the exported report
+    await tester.ensureVisible(find.text('expenses_export_2026_10.xlsx'));
+    await tester.tap(find.text('expenses_export_2026_10.xlsx'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Viewing Exported Report'), findsOneWidget);
+    expect(find.text('Groceries'), findsOneWidget);
+    expect(find.text('₹ 1,000'), findsWidgets);
+
+    // Add a forgotten record
+    await tester.ensureVisible(find.text('Add Record'));
+    await tester.tap(find.text('Add Record'));
+    await tester.pumpAndSettle();
+
+    final addFields = find.byType(TextField);
+    await tester.enterText(addFields.at(0), '500');
+    await tester.enterText(addFields.at(1), 'Coffee beans');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Coffee beans'), findsOneWidget);
+    expect(find.text('₹ 1,500'), findsWidgets);
+
+    // Edit the Groceries record specifically
+    final groceriesRow = find.ancestor(
+      of: find.text('Groceries'),
+      matching: find.byType(Container),
+    ).first;
+    final editGroceriesBtn = find.descendant(
+      of: groceriesRow,
+      matching: find.byTooltip('Edit record'),
+    );
+    await tester.ensureVisible(editGroceriesBtn);
+    await tester.tap(editGroceriesBtn);
+    await tester.pumpAndSettle();
+
+    final editFields = find.byType(TextField);
+    await tester.enterText(editFields.at(0), '1200');
+    await tester.enterText(editFields.at(1), 'Weekly groceries');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Weekly groceries'), findsOneWidget);
+    expect(find.text('₹ 1,700'), findsWidgets);
+
+    // Delete the Coffee beans record specifically
+    final coffeeRow = find.ancestor(
+      of: find.text('Coffee beans'),
+      matching: find.byType(Container),
+    ).first;
+    final deleteCoffeeBtn = find.descendant(
+      of: coffeeRow,
+      matching: find.byTooltip('Delete record'),
+    );
+    await tester.ensureVisible(deleteCoffeeBtn);
+    await tester.tap(deleteCoffeeBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Coffee beans'), findsNothing);
+    expect(find.text('₹ 1,200'), findsWidgets);
+
+    // Confirm sharing invokes share_plus with the .xlsx file
+    MethodCall? capturedShareCall;
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      capturedShareCall = call;
+      return 'dev.fluttercommunity.plus/share/success';
+    });
+
+    await tester.ensureVisible(find.text('Share .xlsx'));
+    await tester.tap(find.text('Share .xlsx'));
+    await tester.pumpAndSettle();
+
+    expect(capturedShareCall?.method, 'share');
+    final shareArgs = Map<String, dynamic>.from(capturedShareCall!.arguments as Map);
+    expect(shareArgs['paths'], [reportPath]);
+    expect(shareArgs['subject'], 'expenses_export_2026_10.xlsx');
+
+    // Confirm persistence on disk and isolation from live DB
+    final persisted = await ExportService.loadExportedReport(reportPath, fakeDb.categories);
+    expect(persisted!.rowCount, 1);
+    expect(persisted.totalAmount, 1200);
+    expect(persisted.expenses.single.note, 'Weekly groceries');
+    expect(fakeDb.expenses, isEmpty);
   });
 
   testWidgets('Category creation, expense CRUD, deletion failsafe, and dashboard sync',

@@ -11,6 +11,8 @@ import '../models.dart';
 import '../database/db_helper.dart';
 import '../services/export_service.dart';
 import '../main.dart';
+import '../widgets/expense_editor_dialog.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ExportedReport {
@@ -232,6 +234,144 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     });
   }
 
+  DateTime _defaultReportDate() {
+    if (_loadedReportData != null && _loadedReportData!.expenses.isNotEmpty) {
+      return _loadedReportData!.expenses.first.date;
+    }
+    final fileName = _selectedExportedReport?.fileName ?? '';
+    final match = RegExp(r'(\d{4})[_-](\d{2})').firstMatch(fileName);
+    if (match != null) {
+      final year = int.tryParse(match.group(1)!);
+      final month = int.tryParse(match.group(2)!);
+      if (year != null && month != null && month >= 1 && month <= 12) {
+        return DateTime(year, month, 1);
+      }
+    }
+    return DateTime.now();
+  }
+
+  Future<void> _persistReportExpenses(
+    List<ExpenseItem> updatedExpenses, {
+    required String successMessage,
+  }) async {
+    if (!_isViewingReport) return;
+    final report = _selectedExportedReport!;
+    final reportCategories = _loadedReportData!.categories;
+
+    try {
+      final refreshed = await ExportService.saveExportedReport(
+        report.path,
+        updatedExpenses,
+        reportCategories,
+        _categories,
+      );
+      if (!mounted) return;
+      setState(() {
+        _loadedReportData = refreshed;
+        _selectedExportedReport = ExportedReport(
+          fileName: report.fileName,
+          path: report.path,
+          modifiedAt: DateTime.now(),
+          rowCount: refreshed.rowCount,
+          totalAmount: refreshed.totalAmount,
+        );
+      });
+      await _loadExportedReports();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(successMessage),
+          backgroundColor: AppTheme.primaryGreen,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to update ${report.fileName}'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    }
+  }
+
+  Future<void> _addReportRecord() async {
+    if (!_isViewingReport) return;
+    await showDialog(
+      context: context,
+      builder: (context) => ExpenseEditorDialog(
+        title: 'Add Report Record',
+        categories: _loadedReportData!.categories,
+        defaultDate: _defaultReportDate(),
+        onSaved: (newItem) async {
+          final updated = List<ExpenseItem>.from(_loadedReportData!.expenses)
+            ..add(newItem);
+          await _persistReportExpenses(
+            updated,
+            successMessage: 'Added record to ${_selectedExportedReport!.fileName}',
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _editReportRecord(int index, ExpenseItem expense) async {
+    if (!_isViewingReport) return;
+    await showDialog(
+      context: context,
+      builder: (context) => ExpenseEditorDialog(
+        title: 'Edit Report Record',
+        expense: expense,
+        categories: _loadedReportData!.categories,
+        onSaved: (updatedItem) async {
+          final updated = List<ExpenseItem>.from(_loadedReportData!.expenses);
+          updated[index] = updatedItem;
+          await _persistReportExpenses(
+            updated,
+            successMessage: 'Updated ${_selectedExportedReport!.fileName}',
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _deleteReportRecord(
+    int index,
+    ExpenseItem expense,
+    ExpenseCategory category,
+  ) async {
+    if (!_isViewingReport) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.getCardColor(context),
+        title: const Text('Delete Record'),
+        content: Text(
+          'Remove ${category.name} (${_formatCurrency(expense.amount)}) from "${_selectedExportedReport!.fileName}"?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text('Cancel', style: TextStyle(color: AppTheme.getTextMuted(context))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryRed),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final updated = List<ExpenseItem>.from(_loadedReportData!.expenses)
+      ..removeAt(index);
+    await _persistReportExpenses(
+      updated,
+      successMessage: 'Removed record from ${_selectedExportedReport!.fileName}',
+    );
+  }
+
   Future<void> _renameExportedReport(ExportedReport report) async {
     final newName = await showDialog<String>(
       context: context,
@@ -273,6 +413,43 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           ),
         );
       }
+    }
+  }
+
+  Future<void> _shareExportedReport(ExportedReport report) async {
+    final file = File(report.path);
+    if (!file.existsSync()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${report.fileName} could not be found'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+      return;
+    }
+
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile(
+              report.path,
+              mimeType:
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ),
+          ],
+          subject: report.fileName,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to share ${report.fileName}'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
     }
   }
 
@@ -396,6 +573,35 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             '${_selectedExportedReport!.rowCount} rows · ${_formatCurrency(_selectedExportedReport!.totalAmount)} · Modified ${DateFormat('dd MMM yyyy').format(_selectedExportedReport!.modifiedAt)}',
             style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
           ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _addReportRecord,
+                icon: const Icon(Icons.add, size: 16, color: AppTheme.primaryGreen),
+                label: const Text('Add Record', style: TextStyle(color: AppTheme.primaryGreen)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: AppTheme.primaryGreen.withValues(alpha: 0.6)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _shareExportedReport(_selectedExportedReport!),
+                icon: const Icon(Icons.share_outlined, size: 16, color: AppTheme.primaryGreen),
+                label: const Text('Share .xlsx', style: TextStyle(color: AppTheme.primaryGreen)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: AppTheme.primaryGreen.withValues(alpha: 0.6)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -455,13 +661,27 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
+                          icon: Icon(Icons.share_outlined, size: 18, color: AppTheme.primaryGreen),
+                          tooltip: 'Share report',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(),
+                          onPressed: () => _shareExportedReport(report),
+                        ),
+                        IconButton(
                           icon: Icon(Icons.edit_outlined, size: 18, color: AppTheme.getTextMuted(context)),
                           tooltip: 'Rename report',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(),
                           onPressed: () => _renameExportedReport(report),
                         ),
                         IconButton(
                           icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.primaryRed),
                           tooltip: 'Delete report',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(),
                           onPressed: () => _deleteExportedReport(report),
                         ),
                       ],
@@ -638,13 +858,28 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                 ],
               ),
               const SizedBox(height: 8),
-              ..._activeRecentExpenses.map((exp) {
-                final cat = _activeCategories.firstWhere(
-                  (c) => c.id == exp.categoryId,
-                  orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
-                );
-                return _buildTransactionItem(exp, cat);
-              }),
+              if (_isViewingReport && _activeRecentExpenses.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    'No records in this report yet. Tap "Add Record" above to add one.',
+                    style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 13),
+                  ),
+                )
+              else
+                ..._activeRecentExpenses.asMap().entries.map((entry) {
+                  final index = entry.key;
+                  final exp = entry.value;
+                  final cat = _activeCategories.firstWhere(
+                    (c) => c.id == exp.categoryId,
+                    orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
+                  );
+                  return _buildTransactionItem(
+                    exp,
+                    cat,
+                    reportIndex: _isViewingReport ? index : null,
+                  );
+                }),
             ],
           );
 
@@ -771,7 +1006,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     }).toList();
   }
 
-  Widget _buildTransactionItem(ExpenseItem expense, ExpenseCategory category) {
+  Widget _buildTransactionItem(
+    ExpenseItem expense,
+    ExpenseCategory category, {
+    int? reportIndex,
+  }) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
@@ -806,7 +1045,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(category.name, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16), overflow: TextOverflow.ellipsis),
+                Text(category.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16), overflow: TextOverflow.ellipsis),
                 const SizedBox(height: 4),
                 Text(expense.note, style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12), overflow: TextOverflow.ellipsis),
               ],
@@ -814,7 +1053,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           ),
           // Amount and Date
           Padding(
-            padding: const EdgeInsets.only(right: 16),
+            padding: EdgeInsets.only(right: reportIndex != null ? 4 : 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -826,10 +1065,27 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(_formatCurrency(expense.amount), style: TextStyle(color: AppTheme.primaryGreen, fontWeight: FontWeight.bold, fontSize: 16)),
+                Text(_formatCurrency(expense.amount), style: const TextStyle(color: AppTheme.primaryGreen, fontWeight: FontWeight.bold, fontSize: 16)),
               ],
             ),
           ),
+          if (reportIndex != null) ...[
+            IconButton(
+              icon: Icon(Icons.edit_outlined, size: 18, color: AppTheme.getTextMuted(context)),
+              tooltip: 'Edit record',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(),
+              onPressed: () => _editReportRecord(reportIndex, expense),
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.primaryRed),
+              tooltip: 'Delete record',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(),
+              onPressed: () => _deleteReportRecord(reportIndex, expense, category),
+            ),
+            const SizedBox(width: 4),
+          ],
         ],
       ),
     );
