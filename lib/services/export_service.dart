@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../database/db_helper.dart';
 import '../models.dart';
 
@@ -25,6 +26,11 @@ class ParsedExportedReport {
 }
 
 class ExportService {
+  static const String expensesSheetName = 'Expenses';
+  static const String categorySummarySheetName = 'Category Summary';
+  static const String pendingBudgetReviewKey = 'pendingBudgetReviewMonth';
+  static const String dismissedBudgetReviewKey = 'dismissedBudgetReviewMonth';
+
   static const List<int> _fallbackPalette = [
     0xFF00C458,
     0xFF1E88E5,
@@ -36,11 +42,11 @@ class ExportService {
     0xFF455A64,
   ];
 
-  static Future<void> checkAndExportPreviousMonth() async {
+  static Future<bool> checkAndExportPreviousMonth({DateTime? nowOverride}) async {
     final dbHelper = DatabaseHelper.instance;
     final db = await dbHelper.database;
 
-    final now = DateTime.now();
+    final now = nowOverride ?? DateTime.now();
     final firstDayOfCurrentMonth = DateTime(now.year, now.month, 1);
 
     // Query expenses older than the current month
@@ -52,10 +58,14 @@ class ExportService {
     );
 
     if (oldExpenses.isEmpty) {
-      return;
+      return false;
     }
 
-    final categoriesMap = await _readCategoriesMap(db);
+    final categories = await dbHelper.readAllCategories();
+    final categoriesById = <int, ExpenseCategory>{
+      for (final cat in categories)
+        if (cat.id != null) cat.id!: cat,
+    };
     final groupedByMonth = <String, List<Map<String, Object?>>>{};
 
     for (final expense in oldExpenses) {
@@ -65,26 +75,51 @@ class ExportService {
     }
 
     final directory = await getApplicationDocumentsDirectory();
+    var exportedAny = false;
 
     for (final entry in groupedByMonth.entries) {
       final monthExpenses = entry.value;
       final firstDate = DateTime.parse(monthExpenses.first['date'] as String);
-      final baseName = 'expenses_export_${firstDate.year}_${firstDate.month.toString().padLeft(2, '0')}';
+      final monthStr = firstDate.month.toString().padLeft(2, '0');
+      final baseName = 'expenses_export_${firstDate.year}_$monthStr';
       final filePath = _uniqueExportPath(directory.path, baseName);
 
-      final bytes = _buildExcelBytes(monthExpenses, categoriesMap);
+      final itemRows = _mapsToExpenseItems(monthExpenses, categoriesById);
+      final bytes = buildExcelBytesFromItems(itemRows, categories);
       if (bytes == null) continue;
 
       File(filePath)
         ..createSync(recursive: true)
         ..writeAsBytesSync(bytes);
 
+      await recordReportSummary(
+        dbHelper,
+        filePath: filePath,
+        periodKey: '${firstDate.year}-$monthStr',
+        expenses: itemRows,
+        categories: categories,
+        isAutoMonthly: true,
+      );
+
       final batch = db.batch();
       for (final expense in monthExpenses) {
         batch.delete('expenses', where: 'id = ?', whereArgs: [expense['id']]);
       }
       await batch.commit(noResult: true);
+      exportedAny = true;
     }
+
+    if (exportedAny) {
+      final currentMonthKey =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}';
+      final prefs = await SharedPreferences.getInstance();
+      final dismissedMonth = prefs.getString(dismissedBudgetReviewKey);
+      if (dismissedMonth != currentMonthKey) {
+        await prefs.setString(pendingBudgetReviewKey, currentMonthKey);
+      }
+    }
+
+    return exportedAny;
   }
 
   static Future<String?> exportDateRange(
@@ -109,8 +144,13 @@ class ExportService {
       return null;
     }
 
-    final categoriesMap = await _readCategoriesMap(db);
-    final bytes = _buildExcelBytes(expenses, categoriesMap);
+    final categories = await dbHelper.readAllCategories();
+    final categoriesById = <int, ExpenseCategory>{
+      for (final cat in categories)
+        if (cat.id != null) cat.id!: cat,
+    };
+    final itemRows = _mapsToExpenseItems(expenses, categoriesById);
+    final bytes = buildExcelBytesFromItems(itemRows, categories);
     if (bytes == null) {
       return null;
     }
@@ -125,6 +165,21 @@ class ExportService {
     File(filePath)
       ..createSync(recursive: true)
       ..writeAsBytesSync(bytes);
+
+    final periodKey =
+        rangeStart.year == endDate.year && rangeStart.month == endDate.month
+            ? '${rangeStart.year}-${rangeStart.month.toString().padLeft(2, '0')}'
+            : '${DateFormat('yyyyMMdd').format(rangeStart)}_${DateFormat('yyyyMMdd').format(endDate)}';
+
+    await recordReportSummary(
+      dbHelper,
+      filePath: filePath,
+      periodKey: periodKey,
+      expenses: itemRows,
+      categories: categories,
+      isAutoMonthly: false,
+    );
+
     return filePath;
   }
 
@@ -149,8 +204,22 @@ class ExportService {
       return null;
     }
 
-    final sheet = excelBook.tables['Expenses'] ?? excelBook.tables.values.first;
-    final categories = List<ExpenseCategory>.from(existingCategories);
+    final sheet =
+        excelBook.tables[expensesSheetName] ?? excelBook.tables.values.first;
+    final sheetBudgets = _readSummarySheetBudgets(excelBook);
+
+    final categories = existingCategories
+        .map((cat) {
+          final key = cat.name.trim().toLowerCase();
+          if (sheetBudgets.containsKey(key)) {
+            final savedBudget = sheetBudgets[key];
+            return savedBudget == null
+                ? cat.copyWith(clearMonthlyBudget: true)
+                : cat.copyWith(monthlyBudget: savedBudget);
+          }
+          return cat;
+        })
+        .toList();
     final categoryByName = <String, ExpenseCategory>{
       for (final cat in categories) cat.name.trim().toLowerCase(): cat,
     };
@@ -182,6 +251,7 @@ class ExportService {
           name: catName,
           colorValue: _fallbackPalette[paletteIndex++ % _fallbackPalette.length],
           iconCodePoint: Icons.category.codePoint,
+          monthlyBudget: sheetBudgets[catKey],
         );
         categoryByName[catKey] = category;
         categories.add(category);
@@ -231,7 +301,7 @@ class ExportService {
     }
 
     file.writeAsBytesSync(bytes, flush: true);
-    return parseExcelBytes(Uint8List.fromList(bytes), liveCategories) ??
+    final parsed = parseExcelBytes(Uint8List.fromList(bytes), liveCategories) ??
         ParsedExportedReport(
           expenses: const [],
           categories: List<ExpenseCategory>.from(liveCategories),
@@ -239,6 +309,64 @@ class ExportService {
           totalAmount: 0,
           rowCount: 0,
         );
+
+    final fileName = p.basename(filePath);
+    final periodMatch =
+        RegExp(r'(\d{4})[_-](\d{2})').firstMatch(fileName);
+    final periodKey = periodMatch != null
+        ? '${periodMatch.group(1)}-${periodMatch.group(2)}'
+        : p.basenameWithoutExtension(filePath);
+    final isAutoMonthly =
+        fileName.toLowerCase().startsWith('expenses_export_') &&
+            periodMatch != null;
+
+    await recordReportSummary(
+      DatabaseHelper.instance,
+      filePath: filePath,
+      periodKey: periodKey,
+      expenses: parsed.expenses,
+      categories: parsed.categories,
+      isAutoMonthly: isAutoMonthly,
+    );
+
+    return parsed;
+  }
+
+  static Future<void> recordReportSummary(
+    DatabaseHelper dbHelper, {
+    required String filePath,
+    required String periodKey,
+    required List<ExpenseItem> expenses,
+    required List<ExpenseCategory> categories,
+    required bool isAutoMonthly,
+  }) async {
+    final categoryAggs = _aggregateCategoryStats(expenses, categories);
+    final totalAmount =
+        expenses.fold<double>(0, (sum, item) => sum + item.amount);
+    final summary = ReportSummary(
+      periodKey: periodKey,
+      fileName: p.basename(filePath),
+      exportedAt: DateTime.now(),
+      totalAmount: totalAmount,
+      transactionCount: expenses.length,
+      isAutoMonthly: isAutoMonthly,
+    );
+
+    final stats = categoryAggs
+        .map(
+          (agg) => CategoryReportStat(
+            summaryId: 0,
+            categoryId: agg.categoryId,
+            categoryName: agg.categoryName,
+            totalAmount: agg.totalSpent,
+            transactionCount: agg.txCount,
+            avgAmount: agg.avgAmount,
+            budgetAmount: agg.monthlyBudget,
+          ),
+        )
+        .toList();
+
+    await dbHelper.saveReportSummary(summary, stats);
   }
 
   static List<int>? buildExcelBytesFromItems(
@@ -280,7 +408,8 @@ class ExportService {
       );
     }).toList();
 
-    return _encodeExpenseRows(rows);
+    final summaryRows = _aggregateCategoryStats(sorted, categories);
+    return _encodeWorkbook(rows, summaryRows);
   }
 
   static Future<String> renameExportedReport(String oldPath, String newName) async {
@@ -302,6 +431,10 @@ class ExportService {
 
     final newPath = _uniqueExportPath(dir, stem);
     final renamed = await file.rename(newPath);
+    await DatabaseHelper.instance.renameReportSummary(
+      p.basename(oldPath),
+      p.basename(renamed.path),
+    );
     return renamed.path;
   }
 
@@ -310,6 +443,9 @@ class ExportService {
     if (await file.exists()) {
       await file.delete();
     }
+    await DatabaseHelper.instance.deleteReportSummaryByFileName(
+      p.basename(filePath),
+    );
   }
 
   static String sanitizeFileStem(String rawName) {
@@ -324,38 +460,103 @@ class ExportService {
         .replaceAll(RegExp(r'^_+|_+$'), '');
   }
 
-  static Future<Map<int, String>> _readCategoriesMap(dynamic db) async {
-    final categoriesMap = <int, String>{};
-    final categoriesData = await db.query('categories');
-    for (final cat in categoriesData) {
-      categoriesMap[cat['id'] as int] = cat['name'] as String;
-    }
-    return categoriesMap;
-  }
-
-  static List<int>? _buildExcelBytes(
+  static List<ExpenseItem> _mapsToExpenseItems(
     List<Map<String, Object?>> expenses,
-    Map<int, String> categoriesMap,
+    Map<int, ExpenseCategory> categoriesById,
   ) {
-    final rows = expenses.map((expense) {
-      final categoryName = categoriesMap[expense['categoryId'] as int] ?? 'Unknown';
-      return (
-        id: expense['id'] as int,
-        categoryName: categoryName,
+    return expenses.map((expense) {
+      final categoryId = expense['categoryId'] as int;
+      return ExpenseItem(
+        id: expense['id'] as int?,
+        categoryId: categoryId,
         amount: (expense['amount'] as num).toDouble(),
-        isoDate: expense['date'] as String,
+        date: DateTime.parse(expense['date'] as String),
         note: (expense['note'] as String?) ?? '',
+        category: categoriesById[categoryId],
       );
     }).toList();
-    return _encodeExpenseRows(rows);
   }
 
-  static List<int>? _encodeExpenseRows(
+  static List<({int? categoryId, String categoryName, double totalSpent, int txCount, double avgAmount, double? monthlyBudget})>
+      _aggregateCategoryStats(
+    List<ExpenseItem> expenses,
+    List<ExpenseCategory> categories,
+  ) {
+    final categoriesById = <int, ExpenseCategory>{
+      for (final cat in categories)
+        if (cat.id != null) cat.id!: cat,
+    };
+    final totalsByKey = <String, double>{};
+    final countsByKey = <String, int>{};
+    final metaByKey = <String, ({int? id, String name, double? budget})>{};
+
+    for (final cat in categories) {
+      final key = cat.name.trim().toLowerCase();
+      metaByKey[key] = (
+        id: cat.id,
+        name: cat.name,
+        budget: cat.monthlyBudget,
+      );
+    }
+
+    for (final exp in expenses) {
+      final cat = categoriesById[exp.categoryId] ?? exp.category;
+      final name = cat?.name ?? 'Unknown';
+      final key = name.trim().toLowerCase();
+      metaByKey.putIfAbsent(
+        key,
+        () => (id: cat?.id, name: name, budget: cat?.monthlyBudget),
+      );
+      totalsByKey[key] = (totalsByKey[key] ?? 0) + exp.amount;
+      countsByKey[key] = (countsByKey[key] ?? 0) + 1;
+    }
+
+    final result = <({int? categoryId, String categoryName, double totalSpent, int txCount, double avgAmount, double? monthlyBudget})>[];
+    for (final entry in metaByKey.entries) {
+      final spent = totalsByKey[entry.key] ?? 0;
+      final count = countsByKey[entry.key] ?? 0;
+      final budget = entry.value.budget;
+      if (count == 0 && budget == null) continue;
+
+      result.add((
+        categoryId: entry.value.id,
+        categoryName: entry.value.name,
+        totalSpent: spent,
+        txCount: count,
+        avgAmount: count > 0 ? spent / count : 0,
+        monthlyBudget: budget,
+      ));
+    }
+
+    result.sort((a, b) {
+      final cmp = b.totalSpent.compareTo(a.totalSpent);
+      return cmp != 0 ? cmp : a.categoryName.compareTo(b.categoryName);
+    });
+    return result;
+  }
+
+  static Map<String, double?> _readSummarySheetBudgets(Excel excelBook) {
+    final summarySheet = excelBook.tables[categorySummarySheetName];
+    if (summarySheet == null) return const {};
+
+    final budgets = <String, double?>{};
+    for (final row in summarySheet.rows.skip(1)) {
+      if (row.isEmpty) continue;
+      final catName = _readString(row[0]?.value).trim();
+      if (catName.isEmpty || catName.toUpperCase() == 'TOTAL') continue;
+      final budget = row.length > 4 ? _readDouble(row[4]?.value) : null;
+      budgets[catName.toLowerCase()] = budget;
+    }
+    return budgets;
+  }
+
+  static List<int>? _encodeWorkbook(
     List<({int id, String categoryName, double amount, String isoDate, String note})> rows,
+    List<({int? categoryId, String categoryName, double totalSpent, int txCount, double avgAmount, double? monthlyBudget})> summaryRows,
   ) {
     final excel = Excel.createExcel();
-    final sheetObject = excel['Expenses'];
-    excel.setDefaultSheet('Expenses');
+    final sheetObject = excel[expensesSheetName];
+    excel.setDefaultSheet(expensesSheetName);
     if (excel.sheets.containsKey('Sheet1')) {
       excel.delete('Sheet1');
     }
@@ -375,6 +576,64 @@ class ExportService {
         DoubleCellValue(row.amount),
         TextCellValue(row.isoDate),
         TextCellValue(row.note),
+      ]);
+    }
+
+    final summarySheet = excel[categorySummarySheetName];
+    summarySheet.appendRow([
+      TextCellValue('Category'),
+      TextCellValue('Total Spent'),
+      TextCellValue('Transactions'),
+      TextCellValue('Avg per Transaction'),
+      TextCellValue('Monthly Budget'),
+      TextCellValue('Status'),
+    ]);
+
+    double grandTotal = 0;
+    int grandCount = 0;
+    double grandBudget = 0;
+    bool hasAnyBudget = false;
+
+    for (final cat in summaryRows) {
+      grandTotal += cat.totalSpent;
+      grandCount += cat.txCount;
+      if (cat.monthlyBudget != null) {
+        grandBudget += cat.monthlyBudget!;
+        hasAnyBudget = true;
+      }
+      final status = cat.monthlyBudget == null
+          ? 'No Budget'
+          : (cat.totalSpent > cat.monthlyBudget!
+              ? 'Over Budget'
+              : 'Within Budget');
+
+      summarySheet.appendRow([
+        TextCellValue(cat.categoryName),
+        DoubleCellValue(cat.totalSpent),
+        IntCellValue(cat.txCount),
+        DoubleCellValue(double.parse(cat.avgAmount.toStringAsFixed(2))),
+        cat.monthlyBudget != null
+            ? DoubleCellValue(cat.monthlyBudget!)
+            : TextCellValue(''),
+        TextCellValue(status),
+      ]);
+    }
+
+    if (summaryRows.isNotEmpty) {
+      final overallStatus = !hasAnyBudget
+          ? 'No Budget'
+          : (grandTotal > grandBudget ? 'Over Budget' : 'Within Budget');
+      summarySheet.appendRow([
+        TextCellValue('TOTAL'),
+        DoubleCellValue(grandTotal),
+        IntCellValue(grandCount),
+        DoubleCellValue(
+          grandCount > 0
+              ? double.parse((grandTotal / grandCount).toStringAsFixed(2))
+              : 0,
+        ),
+        hasAnyBudget ? DoubleCellValue(grandBudget) : TextCellValue(''),
+        TextCellValue(overallStatus),
       ]);
     }
 
