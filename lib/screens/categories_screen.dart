@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
+import 'package:intl/intl.dart';
 import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
@@ -15,6 +16,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   final _dbHelper = DatabaseHelper.instance;
   List<ExpenseCategory> _categories = [];
   Map<int, int> _transactionCounts = {};
+  Map<int, double> _categorySpent = {};
 
   @override
   void initState() {
@@ -27,19 +29,30 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     final expenses = await _dbHelper.readAllExpenses();
 
     Map<int, int> counts = {};
+    Map<int, double> spent = {};
     for (var cat in categories) {
       counts[cat.id!] = 0;
+      spent[cat.id!] = 0;
     }
     for (var exp in expenses) {
       if (counts.containsKey(exp.categoryId)) {
         counts[exp.categoryId] = counts[exp.categoryId]! + 1;
+        spent[exp.categoryId] = (spent[exp.categoryId] ?? 0) + exp.amount;
       }
     }
 
+    if (!mounted) return;
     setState(() {
       _categories = categories;
       _transactionCounts = counts;
+      _categorySpent = spent;
     });
+  }
+
+  String _formatCurrency(double amount) {
+    final format =
+        NumberFormat.currency(locale: 'en_IN', symbol: '₹ ', decimalDigits: 0);
+    return format.format(amount);
   }
 
   Future<void> _deleteCategory(int id) async {
@@ -94,7 +107,8 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
               itemBuilder: (context, index) {
                 final cat = _categories[index];
                 final count = _transactionCounts[cat.id!] ?? 0;
-                return _buildCategoryItem(cat, count);
+                final spent = _categorySpent[cat.id!] ?? 0;
+                return _buildCategoryItem(cat, count, spent);
               },
             ),
           )
@@ -103,14 +117,32 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     );
   }
 
-  Widget _buildCategoryItem(ExpenseCategory category, int count) {
+  Widget _buildCategoryItem(
+    ExpenseCategory category,
+    int count,
+    double spent,
+  ) {
+    final budget = category.monthlyBudget;
+    final hasBudget = budget != null && budget > 0;
+    final isOverBudget = hasBudget && spent > budget;
+    final ratio = hasBudget ? (spent / budget).clamp(0.0, 1.0) : 0.0;
+    final barColor = isOverBudget
+        ? AppTheme.primaryRed
+        : (hasBudget && spent / budget >= 0.8
+            ? AppTheme.primaryYellow
+            : category.color);
+
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppTheme.getCardColor(context),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.getBorderColor(context)),
+        border: Border.all(
+          color: isOverBudget
+              ? AppTheme.primaryRed.withValues(alpha: 0.6)
+              : AppTheme.getBorderColor(context),
+        ),
       ),
       child: Row(
         children: [
@@ -127,16 +159,81 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  category.name,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        category.name,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 16),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (isOverBudget) ...[
+                      const SizedBox(width: 6),
+                      const Tooltip(
+                        message: 'Over monthly budget',
+                        child: Icon(
+                          Icons.warning_amber_rounded,
+                          color: AppTheme.primaryRed,
+                          size: 18,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 4),
-                Text('$count ${count == 1 ? 'Transaction' : 'Transactions'}', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+                Text(
+                  '$count ${count == 1 ? 'Transaction' : 'Transactions'}',
+                  style: TextStyle(
+                    color: AppTheme.getTextMuted(context),
+                    fontSize: 12,
+                  ),
+                ),
+                if (hasBudget) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '${_formatCurrency(spent)} / ${_formatCurrency(budget)}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: isOverBudget
+                                ? AppTheme.primaryRed
+                                : AppTheme.getTextMuted(context),
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (isOverBudget)
+                        Text(
+                          'Over by ${_formatCurrency(spent - budget)}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.primaryRed,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: ratio,
+                      minHeight: 5,
+                      backgroundColor: AppTheme.getBorderColor(context),
+                      valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
+          const SizedBox(width: 8),
           Row(
             children: [
               _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
@@ -190,8 +287,10 @@ class _CategoryFormSheet extends StatefulWidget {
 
 class _CategoryFormSheetState extends State<_CategoryFormSheet> {
   late final TextEditingController _nameController;
+  late final TextEditingController _budgetController;
   late int _selectedColor;
   late int _selectedIcon;
+  String? _budgetError;
 
   bool get _isEditing => widget.category != null;
 
@@ -212,6 +311,14 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.category?.name ?? '');
+    final existingBudget = widget.category?.monthlyBudget;
+    _budgetController = TextEditingController(
+      text: existingBudget == null
+          ? ''
+          : (existingBudget == existingBudget.roundToDouble()
+              ? existingBudget.toInt().toString()
+              : existingBudget.toString()),
+    );
     _selectedColor = widget.category?.colorValue ?? 0xFF00C458;
     _selectedIcon = widget.category?.iconCodePoint ?? Icons.restaurant.codePoint;
   }
@@ -219,6 +326,7 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
   @override
   void dispose() {
     _nameController.dispose();
+    _budgetController.dispose();
     super.dispose();
   }
 
@@ -258,6 +366,17 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
     final name = _nameController.text.trim();
     if (name.isEmpty) return;
 
+    final budgetText = _budgetController.text.trim();
+    double? monthlyBudget;
+    if (budgetText.isNotEmpty) {
+      final parsed = double.tryParse(budgetText);
+      if (parsed == null || parsed <= 0) {
+        setState(() => _budgetError = 'Enter a valid budget greater than 0');
+        return;
+      }
+      monthlyBudget = parsed;
+    }
+
     if (_isEditing) {
       final updated = ExpenseCategory(
         id: widget.category!.id,
@@ -265,6 +384,7 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
         colorValue: _selectedColor,
         iconCodePoint: _selectedIcon,
         iconFontFamily: widget.category!.iconFontFamily,
+        monthlyBudget: monthlyBudget,
       );
       await DatabaseHelper.instance.updateCategory(updated);
     } else {
@@ -272,6 +392,7 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
         name: name,
         colorValue: _selectedColor,
         iconCodePoint: _selectedIcon,
+        monthlyBudget: monthlyBudget,
       );
       await DatabaseHelper.instance.createCategory(cat);
     }
@@ -322,9 +443,26 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
                 hintText: 'Enter category name',
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
+            Text('Monthly Budget (Optional)', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _budgetController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                hintText: 'Leave blank for no budget',
+                prefixText: '₹ ',
+                errorText: _budgetError,
+              ),
+              onChanged: (_) {
+                if (_budgetError != null) {
+                  setState(() => _budgetError = null);
+                }
+              },
+            ),
+            const SizedBox(height: 14),
             Text('Choose Color', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -371,11 +509,11 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
             Text('Choose Icon', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 200),
+              constraints: const BoxConstraints(maxHeight: 125),
               child: SingleChildScrollView(
                 child: Wrap(
                   spacing: 12,
@@ -398,7 +536,7 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
                 ),
               ),
             ),
-            const SizedBox(height: 32),
+            const SizedBox(height: 20),
             Row(
               children: [
                 Expanded(

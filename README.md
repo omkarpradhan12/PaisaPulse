@@ -28,7 +28,8 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 - **Dashboard Overview**
   - Customizable greeting name (defaults to `Spendthrift`, saved locally via `SharedPreferences`).
   - Summary cards for **Total Expenses** (`₹`), **Transactions** count, and **Average Expense**.
-  - Interactive **Expenses Overview Charts** (`fl_chart`) with **Pie**, **Category Bar**, and **Daily Spend Trend** views (persisted via `SharedPreferences`) plus a full breakdown legend underneath.
+  - Interactive **Expenses Overview Charts** (`fl_chart`) with **Pie**, **Category Bar**, and **Daily Spend Trend** views (persisted via `SharedPreferences`) plus a category breakdown legend with monthly budget progress bars and over-budget alert icons.
+  - **Monthly Budget Suggestions:** When a new month refreshes the database, prompts with editable category budgets pre-filled from multi-month historical spend averages.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
   - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
@@ -40,12 +41,12 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.
 
 - **Category Management**
-  - Create, edit, and delete custom categories with 50+ icons and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
+  - Create, edit, and delete custom categories with 55+ icons, optional monthly budgets (with progress bars and over-budget alert icons), and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
   - Displays live transaction counts per category.
   - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing expenses.
 
 - **Excel Auto-Export & Quick Actions**
-  - On app launch and resume, checks for expenses from previous months, exports each past month to its own `.xlsx` (`expenses_export_<year>_<month>.xlsx`) in the app documents directory, and clears the archived rows from SQLite.
+  - On app launch and resume, checks for expenses from previous months, exports each past month to a 2-sheet `.xlsx` (`Expenses` + `Category Summary` with totals, transaction averages, and budgets) in the app documents directory, saves historical category snapshots to SQLite, and clears the archived rows.
   - Manual **Export** dialog in the Dashboard app bar with a `"Previous Month"` quick preset, inclusive end-date filtering, and optional custom report naming.
   - App-icon long-press & pinned home-screen **Add Expense** shortcuts that launch directly into the Add Expense dialog.
 

@@ -56,6 +56,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   ExportedReport? _selectedExportedReport;
   ParsedExportedReport? _loadedReportData;
   bool _showAllReportTransactions = false;
+  String? _pendingBudgetReviewMonth;
+  List<CategoryBudgetSuggestion> _budgetSuggestions = [];
 
   bool get _isViewingReport => _selectedExportedReport != null && _loadedReportData != null;
   double get _activeTotalExpenses => _isViewingReport ? _loadedReportData!.totalAmount : _totalExpenses;
@@ -74,6 +76,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     WidgetsBinding.instance.addObserver(this);
     _loadPreferences();
     _loadData();
+    _loadPendingBudgetReview();
   }
 
   @override
@@ -85,9 +88,12 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !DatabaseHelper.isTestMode) {
-      ExportService.checkAndExportPreviousMonth().then((_) {
+      ExportService.checkAndExportPreviousMonth().then((exported) {
         if (mounted) {
           _loadData();
+          if (exported) {
+            _loadPendingBudgetReview();
+          }
         }
       }).catchError((_) {});
     }
@@ -190,15 +196,103 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
     reportFiles.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
 
+    final summaries = await _dbHelper.readReportSummaries();
+    final summaryMap = <String, ReportSummary>{
+      for (final s in summaries) s.fileName: s,
+    };
+
+    if (!mounted) return;
     setState(() {
       _exportedReports = reportFiles
-          .map((file) => ExportedReport(
-                fileName: path.basename(file.path),
-                path: file.path,
-                modifiedAt: file.lastModifiedSync(),
-              ))
+          .map((file) {
+            final name = path.basename(file.path);
+            final summary = summaryMap[name];
+            return ExportedReport(
+              fileName: name,
+              path: file.path,
+              modifiedAt: file.lastModifiedSync(),
+              rowCount: summary?.transactionCount ?? 0,
+              totalAmount: summary?.totalAmount ?? 0,
+            );
+          })
           .toList();
     });
+  }
+
+  Future<void> _loadPendingBudgetReview() async {
+    final prefs = await SharedPreferences.getInstance();
+    final pendingMonth = prefs.getString(ExportService.pendingBudgetReviewKey);
+    if (pendingMonth == null || pendingMonth.isEmpty) {
+      if (!mounted) return;
+      if (_pendingBudgetReviewMonth != null) {
+        setState(() {
+          _pendingBudgetReviewMonth = null;
+          _budgetSuggestions = [];
+        });
+      }
+      return;
+    }
+
+    final suggestions = await _dbHelper.computeBudgetSuggestions();
+    if (!mounted) return;
+    if (suggestions.isEmpty) {
+      await prefs.remove(ExportService.pendingBudgetReviewKey);
+      return;
+    }
+    setState(() {
+      _pendingBudgetReviewMonth = pendingMonth;
+      _budgetSuggestions = suggestions;
+    });
+  }
+
+  Future<void> _dismissBudgetReview() async {
+    final pendingMonth = _pendingBudgetReviewMonth;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(ExportService.pendingBudgetReviewKey);
+    if (pendingMonth != null) {
+      await prefs.setString(ExportService.dismissedBudgetReviewKey, pendingMonth);
+    }
+    if (!mounted) return;
+    setState(() {
+      _pendingBudgetReviewMonth = null;
+      _budgetSuggestions = [];
+    });
+  }
+
+  Future<void> _openBudgetReviewDialog() async {
+    if (_budgetSuggestions.isEmpty) return;
+    final pendingMonth = _pendingBudgetReviewMonth;
+    await showDialog(
+      context: context,
+      builder: (context) => _MonthlyBudgetReviewDialog(
+        suggestions: _budgetSuggestions,
+        formatCurrency: _formatCurrency,
+        onSave: (budgetsByCategoryId) async {
+          await _dbHelper.updateCategoryBudgets(budgetsByCategoryId);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.remove(ExportService.pendingBudgetReviewKey);
+          if (pendingMonth != null) {
+            await prefs.setString(
+              ExportService.dismissedBudgetReviewKey,
+              pendingMonth,
+            );
+          }
+          if (!mounted) return;
+          setState(() {
+            _pendingBudgetReviewMonth = null;
+            _budgetSuggestions = [];
+          });
+          await _loadData();
+          if (!mounted) return;
+          ScaffoldMessenger.of(this.context).showSnackBar(
+            const SnackBar(
+              content: Text('Monthly category budgets updated'),
+              backgroundColor: AppTheme.primaryGreen,
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _loadExportedReport(ExportedReport report) async {
@@ -675,8 +769,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text(
-                      DateFormat('dd MMM yyyy').format(report.modifiedAt),
+                      report.rowCount > 0
+                          ? '${DateFormat('dd MMM yyyy').format(report.modifiedAt)} · ${report.rowCount} rows · ${_formatCurrency(report.totalAmount)}'
+                          : DateFormat('dd MMM yyyy').format(report.modifiedAt),
                       style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -749,6 +846,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _buildSelectedReportCard(),
+              _buildBudgetReviewBanner(),
               // Greeting row
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -923,6 +1021,73 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildBudgetReviewBanner() {
+    if (_isViewingReport ||
+        _pendingBudgetReviewMonth == null ||
+        _budgetSuggestions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppTheme.primaryBlue.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.primaryBlue.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome, color: AppTheme.primaryBlue, size: 18),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'New Month · Review Suggested Budgets',
+                  style: TextStyle(
+                    color: AppTheme.primaryBlue,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: Icon(Icons.close, size: 18, color: AppTheme.getTextMuted(context)),
+                tooltip: 'Dismiss budget suggestions',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                onPressed: _dismissBudgetReview,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Past expenses were archived. Review and tweak monthly budgets suggested from your historical reports.',
+            style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _openBudgetReviewDialog,
+            icon: const Icon(Icons.tune, size: 16, color: AppTheme.primaryBlue),
+            label: const Text(
+              'Review Budgets',
+              style: TextStyle(color: AppTheme.primaryBlue),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: BorderSide(color: AppTheme.primaryBlue.withValues(alpha: 0.6)),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1373,24 +1538,89 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   List<Widget> _buildLegend() {
     return _activeCategoryTotals.entries.map((entry) {
       final cat = _resolveCategory(entry.key);
+      final budget = cat.monthlyBudget;
+      final hasBudget = budget != null && budget > 0;
+      final isOverBudget = hasBudget && entry.value > budget;
+      final ratio = hasBudget ? (entry.value / budget).clamp(0.0, 1.0) : 0.0;
+      final barColor = isOverBudget
+          ? AppTheme.primaryRed
+          : (hasBudget && entry.value / budget >= 0.8
+              ? AppTheme.primaryYellow
+              : cat.color);
+
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 24,
-              height: 24,
-              decoration: BoxDecoration(
-                color: cat.color,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Icon(cat.icon, size: 14, color: Colors.white),
+            Row(
+              children: [
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: cat.color,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Icon(cat.icon, size: 14, color: Colors.white),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          cat.name,
+                          style: const TextStyle(fontSize: 12),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (isOverBudget) ...[
+                        const SizedBox(width: 4),
+                        const Tooltip(
+                          message: 'Over monthly budget',
+                          child: Icon(
+                            Icons.warning_amber_rounded,
+                            size: 15,
+                            color: AppTheme.primaryRed,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Text(
+                  hasBudget
+                      ? '${_formatCurrency(entry.value)} / ${_formatCurrency(budget)}'
+                      : _formatCurrency(entry.value),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: isOverBudget ? AppTheme.primaryRed : null,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '(${((entry.value / _activeTotalExpenses) * 100).toStringAsFixed(1)}%)',
+                  style: TextStyle(fontSize: 10, color: AppTheme.getTextMuted(context)),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            Expanded(child: Text(cat.name, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)),
-            Text(_formatCurrency(entry.value), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-            const SizedBox(width: 4),
-            Text('(${((entry.value / _activeTotalExpenses) * 100).toStringAsFixed(1)}%)', style: TextStyle(fontSize: 10, color: AppTheme.getTextMuted(context))),
+            if (hasBudget) ...[
+              const SizedBox(height: 4),
+              Padding(
+                padding: const EdgeInsets.only(left: 32),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 4,
+                    backgroundColor: AppTheme.getBorderColor(context),
+                    valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       );
@@ -1700,6 +1930,199 @@ class _RenameReportDialogState extends State<_RenameReportDialog> {
         ElevatedButton(
           onPressed: () => Navigator.pop(context, _controller.text.trim()),
           child: const Text('Rename'),
+        ),
+      ],
+    );
+  }
+}
+
+class _MonthlyBudgetReviewDialog extends StatefulWidget {
+  final List<CategoryBudgetSuggestion> suggestions;
+  final String Function(double amount) formatCurrency;
+  final Future<void> Function(Map<int, double?> budgetsByCategoryId) onSave;
+
+  const _MonthlyBudgetReviewDialog({
+    required this.suggestions,
+    required this.formatCurrency,
+    required this.onSave,
+  });
+
+  @override
+  State<_MonthlyBudgetReviewDialog> createState() =>
+      _MonthlyBudgetReviewDialogState();
+}
+
+class _MonthlyBudgetReviewDialogState extends State<_MonthlyBudgetReviewDialog> {
+  late final Map<int, TextEditingController> _controllers;
+  String? _validationError;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = {};
+    for (final suggestion in widget.suggestions) {
+      final id = suggestion.category.id;
+      if (id == null) continue;
+      final value = suggestion.suggestedBudget;
+      _controllers[id] = TextEditingController(
+        text: value <= 0
+            ? ''
+            : (value == value.roundToDouble()
+                ? value.toInt().toString()
+                : value.toString()),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _controllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _handleSave() async {
+    if (_isSaving) return;
+    final budgets = <int, double?>{};
+    for (final entry in _controllers.entries) {
+      final raw = entry.value.text.trim();
+      if (raw.isEmpty) {
+        budgets[entry.key] = null;
+        continue;
+      }
+      final parsed = double.tryParse(raw);
+      if (parsed == null || parsed <= 0) {
+        setState(() {
+          _validationError = 'Enter valid positive numbers or leave blank.';
+        });
+        return;
+      }
+      budgets[entry.key] = parsed;
+    }
+
+    setState(() {
+      _validationError = null;
+      _isSaving = true;
+    });
+    try {
+      await widget.onSave(budgets);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: const Text('Suggested Monthly Budgets'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Pre-filled from your multi-month average spend. Adjust or clear any category.',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(context),
+                  fontSize: 12,
+                ),
+              ),
+              if (_validationError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _validationError!,
+                  style: const TextStyle(color: AppTheme.primaryRed, fontSize: 12),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ...widget.suggestions.map((suggestion) {
+                final cat = suggestion.category;
+                final id = cat.id;
+                if (id == null) return const SizedBox.shrink();
+                final historyText = suggestion.monthsCount > 0
+                    ? 'Avg ${widget.formatCurrency(suggestion.historicalAvgMonthlySpend)}/mo (${suggestion.monthsCount} mo${suggestion.monthsCount == 1 ? '' : 's'})'
+                        '${suggestion.lastMonthSpend != null ? ' · Last: ${widget.formatCurrency(suggestion.lastMonthSpend!)}' : ''}'
+                    : 'No spend history yet';
+
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: cat.color,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(cat.icon, color: Colors.white, size: 18),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              cat.name,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              historyText,
+                              style: TextStyle(
+                                color: AppTheme.getTextMuted(context),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 105,
+                        child: TextField(
+                          controller: _controllers[id],
+                          keyboardType:
+                              const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(
+                            prefixText: '₹ ',
+                            hintText: 'None',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _handleSave,
+          child: const Text('Save Budgets'),
         ),
       ],
     );

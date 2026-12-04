@@ -20,6 +20,8 @@ class FakeDatabaseHelper extends DatabaseHelper {
 
   int _nextCategoryId = 3;
   int _nextExpenseId = 1;
+  int _nextSummaryId = 1;
+  int _nextStatId = 1;
 
   final List<ExpenseCategory> categories = [
     ExpenseCategory(
@@ -37,6 +39,8 @@ class FakeDatabaseHelper extends DatabaseHelper {
   ];
 
   final List<ExpenseItem> expenses = [];
+  final List<ReportSummary> summaries = [];
+  final List<CategoryReportStat> categoryStats = [];
 
   @override
   Future<Database> get database => throw UnimplementedError('Not needed in fake');
@@ -49,6 +53,7 @@ class FakeDatabaseHelper extends DatabaseHelper {
       colorValue: category.colorValue,
       iconCodePoint: category.iconCodePoint,
       iconFontFamily: category.iconFontFamily,
+      monthlyBudget: category.monthlyBudget,
     );
     categories.add(created);
     return created;
@@ -110,6 +115,112 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<void> saveReportSummary(
+    ReportSummary summary,
+    List<CategoryReportStat> stats,
+  ) async {
+    final existingIds = summaries
+        .where((s) => s.fileName == summary.fileName)
+        .map((s) => s.id)
+        .whereType<int>()
+        .toSet();
+    summaries.removeWhere((s) => s.fileName == summary.fileName);
+    categoryStats.removeWhere((st) => existingIds.contains(st.summaryId));
+
+    final summaryId = _nextSummaryId++;
+    summaries.add(
+      ReportSummary(
+        id: summaryId,
+        periodKey: summary.periodKey,
+        fileName: summary.fileName,
+        exportedAt: summary.exportedAt,
+        totalAmount: summary.totalAmount,
+        transactionCount: summary.transactionCount,
+        isAutoMonthly: summary.isAutoMonthly,
+      ),
+    );
+    for (final stat in stats) {
+      categoryStats.add(
+        CategoryReportStat(
+          id: _nextStatId++,
+          summaryId: summaryId,
+          categoryId: stat.categoryId,
+          categoryName: stat.categoryName,
+          totalAmount: stat.totalAmount,
+          transactionCount: stat.transactionCount,
+          avgAmount: stat.avgAmount,
+          budgetAmount: stat.budgetAmount,
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<void> renameReportSummary(String oldFileName, String newFileName) async {
+    for (var i = 0; i < summaries.length; i++) {
+      final s = summaries[i];
+      if (s.fileName == oldFileName) {
+        summaries[i] = ReportSummary(
+          id: s.id,
+          periodKey: s.periodKey,
+          fileName: newFileName,
+          exportedAt: s.exportedAt,
+          totalAmount: s.totalAmount,
+          transactionCount: s.transactionCount,
+          isAutoMonthly: s.isAutoMonthly,
+        );
+      }
+    }
+  }
+
+  @override
+  Future<void> deleteReportSummaryByFileName(String fileName) async {
+    final ids = summaries
+        .where((s) => s.fileName == fileName)
+        .map((s) => s.id)
+        .whereType<int>()
+        .toSet();
+    summaries.removeWhere((s) => s.fileName == fileName);
+    categoryStats.removeWhere((st) => ids.contains(st.summaryId));
+  }
+
+  @override
+  Future<List<ReportSummary>> readReportSummaries() async {
+    final sorted = List<ReportSummary>.from(summaries)
+      ..sort((a, b) => b.exportedAt.compareTo(a.exportedAt));
+    return sorted;
+  }
+
+  @override
+  Future<List<CategoryReportStat>> readAllCategoryStats() async {
+    return List<CategoryReportStat>.from(categoryStats);
+  }
+
+  @override
+  Future<void> updateCategoryBudgets(
+    Map<int, double?> budgetsByCategoryId,
+  ) async {
+    for (var i = 0; i < categories.length; i++) {
+      final cat = categories[i];
+      if (cat.id != null && budgetsByCategoryId.containsKey(cat.id)) {
+        final nextBudget = budgetsByCategoryId[cat.id!];
+        categories[i] = nextBudget == null
+            ? cat.copyWith(clearMonthlyBudget: true)
+            : cat.copyWith(monthlyBudget: nextBudget);
+      }
+    }
+  }
+
+  @override
+  Future<List<CategoryBudgetSuggestion>> computeBudgetSuggestions() async {
+    return DatabaseHelper.buildBudgetSuggestions(
+      categories,
+      summaries,
+      categoryStats,
+    );
+  }
+
+  @override
   Future<void> close() async {}
 }
 
@@ -160,11 +271,13 @@ void main() {
       name: 'Books',
       colorValue: 0xFF1E88E5,
       iconCodePoint: Icons.menu_book.codePoint,
+      monthlyBudget: 1500.0,
     );
     final decodedCat = ExpenseCategory.fromMap(cat.toMap());
     expect(decodedCat.id, 10);
     expect(decodedCat.name, 'Books');
     expect(decodedCat.colorValue, 0xFF1E88E5);
+    expect(decodedCat.monthlyBudget, 1500.0);
 
     final now = DateTime(2026, 5, 17);
     final exp = ExpenseItem(
@@ -183,7 +296,13 @@ void main() {
   });
 
   test('ExpenseCategory.availableIcons provides expanded unique const icons', () {
-    expect(ExpenseCategory.availableIcons.length, greaterThanOrEqualTo(45));
+    expect(ExpenseCategory.availableIcons.length, greaterThanOrEqualTo(55));
+    expect(ExpenseCategory.availableIcons, containsAll([
+      Icons.build,
+      Icons.handyman,
+      Icons.smoking_rooms,
+      Icons.sports_bar,
+    ]));
     final seenCodePoints = <int>{};
     for (final icon in ExpenseCategory.availableIcons) {
       expect(seenCodePoints.add(icon.codePoint), isTrue);
@@ -316,6 +435,179 @@ void main() {
     final reloaded = await ExportService.loadExportedReport(filePath, fakeDb.categories);
     expect(reloaded!.totalAmount, 1300);
     expect(reloaded.rowCount, 2);
+  });
+
+  test('ExportService writes Category Summary sheet with budgets and computes multi-month budget suggestions', () async {
+    final foodWithBudget = fakeDb.categories.first.copyWith(monthlyBudget: 2000);
+    final transportWithBudget = fakeDb.categories[1].copyWith(monthlyBudget: 1000);
+    final cats = [foodWithBudget, transportWithBudget];
+
+    final bytes = ExportService.buildExcelBytesFromItems(
+      [
+        ExpenseItem(
+          id: 1,
+          categoryId: 1,
+          amount: 1200,
+          date: DateTime(2026, 11, 5),
+          note: 'Lunch',
+        ),
+        ExpenseItem(
+          id: 2,
+          categoryId: 1,
+          amount: 1000,
+          date: DateTime(2026, 11, 15),
+          note: 'Dinner',
+        ),
+      ],
+      cats,
+    )!;
+
+    final workbook = excel_pkg.Excel.decodeBytes(bytes);
+    expect(workbook.tables.containsKey('Expenses'), isTrue);
+    expect(workbook.tables.containsKey('Category Summary'), isTrue);
+
+    final summarySheet = workbook.tables['Category Summary']!;
+    expect(summarySheet.rows.first.map((c) => c?.value?.toString()).toList(), [
+      'Category',
+      'Total Spent',
+      'Transactions',
+      'Avg per Transaction',
+      'Monthly Budget',
+      'Status',
+    ]);
+
+    final foodRow = summarySheet.rows.firstWhere(
+      (r) => r.isNotEmpty && r[0]?.value?.toString() == 'Food',
+    );
+    expect(double.parse(foodRow[1]!.value.toString()), 2200);
+    expect(int.parse(foodRow[2]!.value.toString()), 2);
+    expect(double.parse(foodRow[3]!.value.toString()), 1100);
+    expect(double.parse(foodRow[4]!.value.toString()), 2000);
+    expect(foodRow[5]?.value.toString(), 'Over Budget');
+
+    // Parse back using categories without live budgets -> restores sheet budget
+    final parsed = ExportService.parseExcelBytes(
+      Uint8List.fromList(bytes),
+      fakeDb.categories,
+    );
+    expect(parsed!.categories.firstWhere((c) => c.name == 'Food').monthlyBudget, 2000);
+
+    // Multi-month suggestions via FakeDatabaseHelper
+    await fakeDb.saveReportSummary(
+      ReportSummary(
+        periodKey: '2026-10',
+        fileName: 'expenses_export_2026_10.xlsx',
+        exportedAt: DateTime(2026, 11, 1),
+        totalAmount: 1800,
+        transactionCount: 2,
+        isAutoMonthly: true,
+      ),
+      [
+        const CategoryReportStat(
+          summaryId: 0,
+          categoryId: 1,
+          categoryName: 'Food',
+          totalAmount: 1800,
+          transactionCount: 2,
+          avgAmount: 900,
+          budgetAmount: 2000,
+        ),
+      ],
+    );
+    await fakeDb.saveReportSummary(
+      ReportSummary(
+        periodKey: '2026-11',
+        fileName: 'expenses_export_2026_11.xlsx',
+        exportedAt: DateTime(2026, 12, 1),
+        totalAmount: 2200,
+        transactionCount: 2,
+        isAutoMonthly: true,
+      ),
+      [
+        const CategoryReportStat(
+          summaryId: 0,
+          categoryId: 1,
+          categoryName: 'Food',
+          totalAmount: 2200,
+          transactionCount: 2,
+          avgAmount: 1100,
+          budgetAmount: 2000,
+        ),
+      ],
+    );
+
+    final suggestions = await fakeDb.computeBudgetSuggestions();
+    final foodSuggestion =
+        suggestions.firstWhere((s) => s.category.name == 'Food');
+    expect(foodSuggestion.monthsCount, 2);
+    expect(foodSuggestion.historicalAvgMonthlySpend, 2000);
+    expect(foodSuggestion.lastMonthSpend, 2200);
+    expect(foodSuggestion.suggestedBudget, 2000);
+  });
+
+  testWidgets('Dashboard monthly budget review suggests multi-month averages and saves edits',
+      (WidgetTester tester) async {
+    await fakeDb.saveReportSummary(
+      ReportSummary(
+        periodKey: '2026-10',
+        fileName: 'expenses_export_2026_10.xlsx',
+        exportedAt: DateTime(2026, 11, 1),
+        totalAmount: 1400,
+        transactionCount: 2,
+        isAutoMonthly: true,
+      ),
+      [
+        const CategoryReportStat(
+          summaryId: 0,
+          categoryId: 1,
+          categoryName: 'Food',
+          totalAmount: 1400,
+          transactionCount: 2,
+          avgAmount: 700,
+        ),
+      ],
+    );
+    await fakeDb.saveReportSummary(
+      ReportSummary(
+        periodKey: '2026-11',
+        fileName: 'expenses_export_2026_11.xlsx',
+        exportedAt: DateTime(2026, 12, 1),
+        totalAmount: 1800,
+        transactionCount: 3,
+        isAutoMonthly: true,
+      ),
+      [
+        const CategoryReportStat(
+          summaryId: 0,
+          categoryId: 1,
+          categoryName: 'Food',
+          totalAmount: 1800,
+          transactionCount: 3,
+          avgAmount: 600,
+        ),
+      ],
+    );
+
+    SharedPreferences.setMockInitialValues({
+      ExportService.pendingBudgetReviewKey: '2026-12',
+    });
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('New Month · Review Suggested Budgets'), findsOneWidget);
+    await tester.tap(find.text('Review Budgets'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Suggested Monthly Budgets'), findsOneWidget);
+    expect(find.text('1600'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, '1750');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save Budgets'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.categories.first.monthlyBudget, 1750);
+    expect(find.text('New Month · Review Suggested Budgets'), findsNothing);
   });
 
   testWidgets('Dashboard report editor adds, edits, and removes records in .xlsx report',
@@ -461,12 +753,16 @@ void main() {
     await tester.tap(find.text('Add Category'));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), 'Coffee');
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Add Category'));
+    await tester.enterText(find.byType(TextField).at(0), 'Coffee');
+    await tester.enterText(find.byType(TextField).at(1), '200');
+    final addCategoryBtn = find.widgetWithText(ElevatedButton, 'Add Category');
+    await tester.ensureVisible(addCategoryBtn);
+    await tester.tap(addCategoryBtn);
     await tester.pumpAndSettle();
 
     expect(find.text('Coffee'), findsOneWidget);
     expect(find.text('0 Transactions'), findsNWidgets(3));
+    expect(find.text('₹ 0 / ₹ 200'), findsOneWidget);
 
     // 2. Navigate to Expenses tab and add an expense using the new category
     await tester.tap(navTab('Expenses'));
@@ -504,10 +800,11 @@ void main() {
     expect(find.text('Iced latte'), findsOneWidget);
     expect(find.text('₹ 300'), findsWidgets);
 
-    // 4. Verify Dashboard reflects the expense and supports Pie / Bar / Trend charts
+    // 4. Verify Dashboard reflects the expense, over-budget alert, and Pie / Bar / Trend charts
     await tester.tap(navTab('Dashboard'));
     await tester.pumpAndSettle();
     expect(find.text('Iced latte'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
     expect(find.byType(PieChart), findsOneWidget);
 
     await tester.tap(find.text('Bar'));
@@ -524,10 +821,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(PieChart), findsOneWidget);
 
-    // 5. Try deleting 'Coffee' category while used in an expense -> blocked by failsafe
+    // 5. Try deleting 'Coffee' category while used in an expense -> blocked by failsafe (and shows over-budget alert)
     await tester.tap(navTab('Categories'));
     await tester.pumpAndSettle();
     expect(find.text('1 Transaction'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.delete_outline).last);
     await tester.pumpAndSettle();
