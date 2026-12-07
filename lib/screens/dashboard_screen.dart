@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
+import '../services/backup_service.dart';
 import '../services/export_service.dart';
 import '../main.dart';
 import '../widgets/expense_editor_dialog.dart';
@@ -35,8 +37,13 @@ class ExportedReport {
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback? onViewAllPressed;
+  final VoidCallback? onDataRestored;
 
-  const DashboardScreen({super.key, this.onViewAllPressed});
+  const DashboardScreen({
+    super.key,
+    this.onViewAllPressed,
+    this.onDataRestored,
+  });
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -610,6 +617,214 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     return format.format(amount);
   }
 
+  void _showBackupRestoreSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppTheme.getCardColor(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Full Data Backup & Restore',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Includes all categories, expenses, trips, report history, and archived .xlsx files.',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(sheetContext),
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 16),
+              ListTile(
+                leading: const Icon(Icons.share_outlined, color: AppTheme.primaryGreen),
+                title: const Text('Share Backup (.json)'),
+                subtitle: const Text('Send to Google Drive, Files, WhatsApp, or Email'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _handleShareBackup();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.save_alt_rounded, color: AppTheme.primaryBlue),
+                title: const Text('Save Backup to Device'),
+                subtitle: const Text('Choose a folder or Downloads on Android'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _handleSaveBackupToDevice();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.restore_rounded, color: AppTheme.primaryYellow),
+                title: const Text('Restore from Backup'),
+                subtitle: const Text('Merge into current data or replace everything'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _handleRestoreBackup();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleShareBackup() async {
+    try {
+      await BackupService.shareBackup();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to share backup file'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleSaveBackupToDevice() async {
+    try {
+      final saved = await BackupService.saveBackupToDevice();
+      if (!mounted || !saved) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Backup saved successfully'),
+          backgroundColor: AppTheme.primaryGreen,
+        ),
+      );
+    } on MissingPluginException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Device file picker is supported on Android. Use Share Backup instead.'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to save backup file'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleRestoreBackup() async {
+    try {
+      final rawJson = await BackupService.pickBackupFileJson();
+      if (rawJson == null || !mounted) return;
+
+      final parsed = BackupService.parseAndValidateBackup(rawJson);
+      final mode = await showDialog<BackupRestoreMode>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppTheme.getCardColor(ctx),
+          title: const Text('Restore Backup'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Exported ${DateFormat('dd MMM yyyy, HH:mm').format(parsed.exportedAt)}',
+                style: TextStyle(color: AppTheme.getTextMuted(ctx), fontSize: 12),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '• ${parsed.categories.length} categories\n'
+                '• ${parsed.expenses.length} main expenses\n'
+                '• ${parsed.trips.length} trips (${parsed.tripExpenses.length} items)\n'
+                '• ${parsed.exportedFiles.length} archived .xlsx reports',
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Choose whether to merge with your existing data or replace everything.',
+                style: TextStyle(color: AppTheme.getTextMuted(ctx), fontSize: 12),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: AppTheme.getTextMuted(ctx)),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, BackupRestoreMode.merge),
+              child: const Text(
+                'Merge',
+                style: TextStyle(color: AppTheme.primaryBlue, fontWeight: FontWeight.bold),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primaryRed),
+              onPressed: () => Navigator.pop(ctx, BackupRestoreMode.replace),
+              child: const Text('Replace All'),
+            ),
+          ],
+        ),
+      );
+
+      if (mode == null || !mounted) return;
+      await BackupService.restoreBackup(parsed, mode: mode);
+      if (!mounted) return;
+      _clearLoadedReport();
+      await _loadPreferences();
+      await _loadData();
+      await _loadPendingBudgetReview();
+      widget.onDataRestored?.call();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            mode == BackupRestoreMode.merge
+                ? 'Backup merged with existing data'
+                : 'Backup restored successfully',
+          ),
+          backgroundColor: AppTheme.primaryGreen,
+        ),
+      );
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    } on MissingPluginException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Backup file picker is supported on Android.'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to restore backup'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    }
+  }
+
   void _showExportDateRangeDialog() {
     showDialog(
       context: context,
@@ -824,6 +1039,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         ),
         title: const Text('Dashboard'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.backup_outlined),
+            tooltip: 'Backup & Restore',
+            onPressed: _showBackupRestoreSheet,
+          ),
           IconButton(
             icon: const Icon(Icons.file_download),
             tooltip: 'Export',

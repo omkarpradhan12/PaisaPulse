@@ -16,6 +16,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   final _dbHelper = DatabaseHelper.instance;
   List<ExpenseCategory> _categories = [];
   Map<int, int> _transactionCounts = {};
+  Map<int, int> _tripCounts = {};
   Map<int, double> _categorySpent = {};
 
   @override
@@ -27,11 +28,14 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   Future<void> _loadData() async {
     final categories = await _dbHelper.readAllCategories();
     final expenses = await _dbHelper.readAllExpenses();
+    final tripExpenses = await _dbHelper.readAllTripExpenses();
 
     Map<int, int> counts = {};
+    Map<int, int> tripCounts = {};
     Map<int, double> spent = {};
     for (var cat in categories) {
       counts[cat.id!] = 0;
+      tripCounts[cat.id!] = 0;
       spent[cat.id!] = 0;
     }
     for (var exp in expenses) {
@@ -40,11 +44,17 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         spent[exp.categoryId] = (spent[exp.categoryId] ?? 0) + exp.amount;
       }
     }
+    for (var exp in tripExpenses) {
+      if (tripCounts.containsKey(exp.categoryId)) {
+        tripCounts[exp.categoryId] = tripCounts[exp.categoryId]! + 1;
+      }
+    }
 
     if (!mounted) return;
     setState(() {
       _categories = categories;
       _transactionCounts = counts;
+      _tripCounts = tripCounts;
       _categorySpent = spent;
     });
   }
@@ -57,10 +67,15 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
 
   Future<void> _deleteCategory(int id) async {
     final count = _transactionCounts[id] ?? 0;
-    if (count > 0) {
+    final tripCount = _tripCounts[id] ?? 0;
+    if (count > 0 || tripCount > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Cannot delete category because it is used in existing expenses.'),
+        SnackBar(
+          content: Text(
+            count > 0
+                ? 'Cannot delete category because it is used in existing expenses.'
+                : 'Cannot delete category because it is used in existing trip expenses.',
+          ),
           backgroundColor: AppTheme.primaryRed,
         ),
       );

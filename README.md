@@ -30,6 +30,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Summary cards for **Total Expenses** (`₹`), **Transactions** count, and **Average Expense**.
   - Interactive **Expenses Overview Charts** (`fl_chart`) with **Pie**, **Category Bar**, and **Daily Spend Trend** views (persisted via `SharedPreferences`) plus a category breakdown legend with monthly budget progress bars and over-budget alert icons.
   - **Monthly Budget Suggestions:** When a new month refreshes the database, prompts with editable category budgets pre-filled from multi-month historical spend averages.
+  - **Full Data Backup & Restore:** Back up all categories, main & trip transactions, report history, preferences, and archived `.xlsx` reports to a single `.json` file (via Share Sheet or Android file picker) and restore with either **Merge** or **Replace All**.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
   - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
@@ -39,6 +40,11 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Filter expenses by **date range** and **category**, and sort ascending/descending by date.
   - Centered floating action button on the Expenses tab for quick entry without obscuring totals.
   - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.
+
+- **Trips & Split Calculator**
+  - Dedicated **Trips** tab backed by separate SQLite tables (`trips` and `trip_expenses`), keeping trip spending isolated from main totals and monthly auto-export until settled.
+  - Supports all standard and custom categories per trip, category breakdown charts, and a 3-way split mode per expense (**Split**, **Personal (100%)**, or **Excluded**).
+  - **Post Share to Main Expenses:** Computes `(shared ÷ people) + personal` and posts your share into the main `expenses` table under the **Trip** category.
 
 - **Category Management**
   - Create, edit, and delete custom categories with 55+ icons, optional monthly budgets (with progress bars and over-budget alert icons), and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
@@ -60,11 +66,13 @@ lib/
 ├── database/
 │   └── db_helper.dart            # SQLite schema, seeded default categories, and CRUD operations
 ├── services/
+│   ├── backup_service.dart       # Full JSON backup & merge/replace restore (with .xlsx archive bundle)
 │   └── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
 └── screens/
-    ├── main_layout.dart          # Bottom navigation shell, centered FAB, Quick Actions, Add Expense dialog
-    ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & sharing
+    ├── main_layout.dart          # Bottom navigation shell (4 tabs), centered FAB, Quick Actions, Add Expense dialog
+    ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & backup
     ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
+    ├── trips_screen.dart         # Isolated trips, 3-way split calculator, category breakdown, settle to main
     └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
 └── widgets/
     └── expense_editor_dialog.dart # Shared dialog for editing live expenses and .xlsx report records

@@ -28,7 +28,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -66,6 +66,7 @@ CREATE TABLE expenses (
 ''');
 
     await _createReportTables(db);
+    await _createTripTables(db);
 
     // Insert default categories matching the images
     final defaultCategories = [
@@ -90,6 +91,38 @@ CREATE TABLE expenses (
       }
       await _createReportTables(db);
     }
+    if (oldVersion < 3) {
+      await _createTripTables(db);
+    }
+  }
+
+  Future<void> _createTripTables(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS trips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  peopleCount INTEGER NOT NULL DEFAULT 1,
+  startDate TEXT NOT NULL,
+  endDate TEXT,
+  isSettled INTEGER NOT NULL DEFAULT 0,
+  settledExpenseId INTEGER,
+  createdAt TEXT NOT NULL
+)
+''');
+
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS trip_expenses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tripId INTEGER NOT NULL,
+  categoryId INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  date TEXT NOT NULL,
+  note TEXT NOT NULL,
+  splitMode TEXT NOT NULL DEFAULT 'split',
+  FOREIGN KEY (tripId) REFERENCES trips (id) ON DELETE CASCADE,
+  FOREIGN KEY (categoryId) REFERENCES categories (id)
+)
+''');
   }
 
   Future<void> _createReportTables(Database db) async {
@@ -130,6 +163,7 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
       colorValue: category.colorValue,
       iconCodePoint: category.iconCodePoint,
       iconFontFamily: category.iconFontFamily,
+      monthlyBudget: category.monthlyBudget,
     );
   }
 
@@ -381,6 +415,316 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
       return rounded < 50 ? 50 : rounded;
     }
     return ((rawAmount / 100).round() * 100).toDouble();
+  }
+
+  // Trips & Trip Expenses CRUD
+  Future<Trip> createTrip(Trip trip) async {
+    final db = await instance.database;
+    final map = trip.toMap()..remove('id');
+    final id = await db.insert('trips', map);
+    return trip.copyWith(id: id);
+  }
+
+  Future<List<Trip>> readAllTrips() async {
+    final db = await instance.database;
+    final rows = await db.query('trips', orderBy: 'startDate DESC, id DESC');
+    return rows.map(Trip.fromMap).toList();
+  }
+
+  Future<int> updateTrip(Trip trip) async {
+    final db = await instance.database;
+    return await db.update(
+      'trips',
+      trip.toMap(),
+      where: 'id = ?',
+      whereArgs: [trip.id],
+    );
+  }
+
+  Future<int> deleteTrip(int id) async {
+    final db = await instance.database;
+    return await db.delete('trips', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<TripExpense> createTripExpense(TripExpense expense) async {
+    final db = await instance.database;
+    final map = expense.toMap()..remove('id');
+    final id = await db.insert('trip_expenses', map);
+    return expense.copyWith(id: id);
+  }
+
+  Future<List<TripExpense>> readTripExpenses(int tripId) async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'trip_expenses',
+      where: 'tripId = ?',
+      whereArgs: [tripId],
+      orderBy: 'date DESC, id DESC',
+    );
+    return rows.map(TripExpense.fromMap).toList();
+  }
+
+  Future<List<TripExpense>> readAllTripExpenses() async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'trip_expenses',
+      orderBy: 'date DESC, id DESC',
+    );
+    return rows.map(TripExpense.fromMap).toList();
+  }
+
+  Future<int> updateTripExpense(TripExpense expense) async {
+    final db = await instance.database;
+    return await db.update(
+      'trip_expenses',
+      expense.toMap(),
+      where: 'id = ?',
+      whereArgs: [expense.id],
+    );
+  }
+
+  Future<int> deleteTripExpense(int id) async {
+    final db = await instance.database;
+    return await db.delete(
+      'trip_expenses',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<ExpenseCategory> ensureTripCategory() async {
+    final categories = await readAllCategories();
+    for (final cat in categories) {
+      if (cat.name.trim().toLowerCase() == 'trip') {
+        return cat;
+      }
+    }
+    return await createCategory(
+      ExpenseCategory(
+        name: 'Trip',
+        colorValue: 0xFF00ACC1,
+        iconCodePoint: Icons.flight.codePoint,
+      ),
+    );
+  }
+
+  Future<ExpenseItem> postTripShareToMainExpenses(
+    Trip trip, {
+    required double amount,
+    required DateTime date,
+    required String note,
+  }) async {
+    final tripCategory = await ensureTripCategory();
+    final createdExpense = await createExpense(
+      ExpenseItem(
+        categoryId: tripCategory.id!,
+        amount: double.parse(amount.toStringAsFixed(2)),
+        date: date,
+        note: note,
+      ),
+    );
+    await updateTrip(
+      trip.copyWith(
+        isSettled: true,
+        settledExpenseId: createdExpense.id,
+      ),
+    );
+    return createdExpense;
+  }
+
+  Future<void> restoreBackupData({
+    required List<ExpenseCategory> categories,
+    required List<ExpenseItem> expenses,
+    required List<ReportSummary> reportSummaries,
+    required List<CategoryReportStat> categoryReportStats,
+    required List<Trip> trips,
+    required List<TripExpense> tripExpenses,
+    required bool replaceExisting,
+  }) async {
+    final db = await instance.database;
+    await db.transaction((txn) async {
+      if (replaceExisting) {
+        await txn.delete('trip_expenses');
+        await txn.delete('trips');
+        await txn.delete('expenses');
+        await txn.delete('category_report_stats');
+        await txn.delete('report_summaries');
+        await txn.delete('categories');
+
+        for (final cat in categories) {
+          await txn.insert('categories', cat.toMap());
+        }
+        for (final exp in expenses) {
+          await txn.insert('expenses', exp.toMap());
+        }
+        for (final summary in reportSummaries) {
+          await txn.insert('report_summaries', summary.toMap());
+        }
+        for (final stat in categoryReportStats) {
+          await txn.insert('category_report_stats', stat.toMap());
+        }
+        for (final trip in trips) {
+          await txn.insert('trips', trip.toMap());
+        }
+        for (final tripExp in tripExpenses) {
+          await txn.insert('trip_expenses', tripExp.toMap());
+        }
+        return;
+      }
+
+      // Merge mode: match categories by name, deduplicate expenses/reports/trips.
+      final existingCats =
+          (await txn.query('categories')).map(ExpenseCategory.fromMap).toList();
+      final existingCatByName = <String, ExpenseCategory>{
+        for (final cat in existingCats) cat.name.trim().toLowerCase(): cat,
+      };
+      final categoryIdMap = <int, int>{};
+
+      for (final incoming in categories) {
+        final key = incoming.name.trim().toLowerCase();
+        final existing = existingCatByName[key];
+        if (existing != null && existing.id != null) {
+          if (incoming.id != null) {
+            categoryIdMap[incoming.id!] = existing.id!;
+          }
+          if (existing.monthlyBudget == null && incoming.monthlyBudget != null) {
+            await txn.update(
+              'categories',
+              {'monthlyBudget': incoming.monthlyBudget},
+              where: 'id = ?',
+              whereArgs: [existing.id],
+            );
+          }
+        } else {
+          final insertMap = incoming.toMap()..remove('id');
+          final newId = await txn.insert('categories', insertMap);
+          final created = incoming.copyWith(id: newId);
+          existingCatByName[key] = created;
+          if (incoming.id != null) {
+            categoryIdMap[incoming.id!] = newId;
+          }
+        }
+      }
+
+      final existingExpenses =
+          (await txn.query('expenses')).map(ExpenseItem.fromMap).toList();
+      final expenseSignatures = <String>{
+        for (final e in existingExpenses)
+          '${e.categoryId}|${e.amount}|${e.date.toIso8601String()}|${e.note}',
+      };
+      for (final exp in expenses) {
+        final mappedCatId = categoryIdMap[exp.categoryId];
+        if (mappedCatId == null) continue;
+        final sig =
+            '$mappedCatId|${exp.amount}|${exp.date.toIso8601String()}|${exp.note}';
+        if (expenseSignatures.add(sig)) {
+          await txn.insert(
+            'expenses',
+            ExpenseItem(
+              categoryId: mappedCatId,
+              amount: exp.amount,
+              date: exp.date,
+              note: exp.note,
+            ).toMap()
+              ..remove('id'),
+          );
+        }
+      }
+
+      final existingSummaries = (await txn.query('report_summaries'))
+          .map(ReportSummary.fromMap)
+          .toList();
+      final existingFileNames = {
+        for (final s in existingSummaries) s.fileName,
+      };
+      final summaryIdMap = <int, int>{};
+      for (final summary in reportSummaries) {
+        if (existingFileNames.contains(summary.fileName)) continue;
+        final newSummaryId = await txn.insert(
+          'report_summaries',
+          summary.toMap()..remove('id'),
+        );
+        existingFileNames.add(summary.fileName);
+        if (summary.id != null) {
+          summaryIdMap[summary.id!] = newSummaryId;
+        }
+      }
+
+      for (final stat in categoryReportStats) {
+        final mappedSummaryId = summaryIdMap[stat.summaryId];
+        if (mappedSummaryId == null) continue;
+        final mappedCatId =
+            stat.categoryId != null ? categoryIdMap[stat.categoryId!] : null;
+        await txn.insert(
+          'category_report_stats',
+          CategoryReportStat(
+            summaryId: mappedSummaryId,
+            categoryId: mappedCatId,
+            categoryName: stat.categoryName,
+            totalAmount: stat.totalAmount,
+            transactionCount: stat.transactionCount,
+            avgAmount: stat.avgAmount,
+            budgetAmount: stat.budgetAmount,
+          ).toMap()
+            ..remove('id'),
+        );
+      }
+
+      final existingTrips =
+          (await txn.query('trips')).map(Trip.fromMap).toList();
+      final existingTripByKey = <String, Trip>{
+        for (final t in existingTrips)
+          '${t.name.trim().toLowerCase()}|${t.startDate.toIso8601String()}|${t.createdAt.toIso8601String()}':
+              t,
+      };
+      final tripIdMap = <int, int>{};
+      for (final trip in trips) {
+        final key =
+            '${trip.name.trim().toLowerCase()}|${trip.startDate.toIso8601String()}|${trip.createdAt.toIso8601String()}';
+        final existing = existingTripByKey[key];
+        if (existing != null && existing.id != null) {
+          if (trip.id != null) {
+            tripIdMap[trip.id!] = existing.id!;
+          }
+        } else {
+          final newTripId = await txn.insert(
+            'trips',
+            trip.copyWith(clearSettledExpenseId: true).toMap()..remove('id'),
+          );
+          if (trip.id != null) {
+            tripIdMap[trip.id!] = newTripId;
+          }
+        }
+      }
+
+      final existingTripExpenses =
+          (await txn.query('trip_expenses')).map(TripExpense.fromMap).toList();
+      final tripExpSigs = <String>{
+        for (final te in existingTripExpenses)
+          '${te.tripId}|${te.categoryId}|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}',
+      };
+      for (final te in tripExpenses) {
+        final mappedTripId = tripIdMap[te.tripId];
+        final mappedCatId = categoryIdMap[te.categoryId];
+        if (mappedTripId == null || mappedCatId == null) continue;
+        final sig =
+            '$mappedTripId|$mappedCatId|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}';
+        if (tripExpSigs.add(sig)) {
+          await txn.insert(
+            'trip_expenses',
+            TripExpense(
+              tripId: mappedTripId,
+              categoryId: mappedCatId,
+              amount: te.amount,
+              date: te.date,
+              note: te.note,
+              splitMode: te.splitMode,
+            ).toMap()
+              ..remove('id'),
+          );
+        }
+      }
+    });
   }
 
   Future<void> close() async {
