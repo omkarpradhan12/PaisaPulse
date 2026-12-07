@@ -285,3 +285,221 @@ class ExpenseItem {
     );
   }
 }
+
+enum TripSplitMode {
+  split,
+  personal,
+  excluded;
+
+  String get label => switch (this) {
+        TripSplitMode.split => 'Split',
+        TripSplitMode.personal => 'Personal (100%)',
+        TripSplitMode.excluded => 'Excluded',
+      };
+
+  static TripSplitMode fromName(String? raw) {
+    return TripSplitMode.values.firstWhere(
+      (mode) => mode.name == raw,
+      orElse: () => TripSplitMode.split,
+    );
+  }
+}
+
+class Trip {
+  final int? id;
+  final String name;
+  final int peopleCount;
+  final DateTime startDate;
+  final DateTime? endDate;
+  final bool isSettled;
+  final int? settledExpenseId;
+  final DateTime createdAt;
+
+  Trip({
+    this.id,
+    required this.name,
+    required this.peopleCount,
+    required this.startDate,
+    this.endDate,
+    this.isSettled = false,
+    this.settledExpenseId,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  Trip copyWith({
+    int? id,
+    String? name,
+    int? peopleCount,
+    DateTime? startDate,
+    DateTime? endDate,
+    bool clearEndDate = false,
+    bool? isSettled,
+    int? settledExpenseId,
+    bool clearSettledExpenseId = false,
+    DateTime? createdAt,
+  }) {
+    return Trip(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      peopleCount: peopleCount ?? this.peopleCount,
+      startDate: startDate ?? this.startDate,
+      endDate: clearEndDate ? null : (endDate ?? this.endDate),
+      isSettled: isSettled ?? this.isSettled,
+      settledExpenseId: clearSettledExpenseId
+          ? null
+          : (settledExpenseId ?? this.settledExpenseId),
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'name': name,
+      'peopleCount': peopleCount,
+      'startDate': startDate.toIso8601String(),
+      'endDate': endDate?.toIso8601String(),
+      'isSettled': isSettled ? 1 : 0,
+      'settledExpenseId': settledExpenseId,
+      'createdAt': createdAt.toIso8601String(),
+    };
+  }
+
+  factory Trip.fromMap(Map<String, dynamic> map) {
+    return Trip(
+      id: map['id'] as int?,
+      name: map['name'] as String,
+      peopleCount: (map['peopleCount'] as int? ?? 1).clamp(1, 999),
+      startDate: DateTime.parse(map['startDate'] as String),
+      endDate: map['endDate'] != null
+          ? DateTime.parse(map['endDate'] as String)
+          : null,
+      isSettled: (map['isSettled'] as int? ?? 0) == 1,
+      settledExpenseId: map['settledExpenseId'] as int?,
+      createdAt: map['createdAt'] != null
+          ? DateTime.parse(map['createdAt'] as String)
+          : DateTime.now(),
+    );
+  }
+}
+
+class TripExpense {
+  final int? id;
+  final int tripId;
+  final int categoryId;
+  final double amount;
+  final DateTime date;
+  final String note;
+  final TripSplitMode splitMode;
+
+  ExpenseCategory? category;
+
+  TripExpense({
+    this.id,
+    required this.tripId,
+    required this.categoryId,
+    required this.amount,
+    required this.date,
+    required this.note,
+    this.splitMode = TripSplitMode.split,
+    this.category,
+  });
+
+  TripExpense copyWith({
+    int? id,
+    int? tripId,
+    int? categoryId,
+    double? amount,
+    DateTime? date,
+    String? note,
+    TripSplitMode? splitMode,
+    ExpenseCategory? category,
+  }) {
+    return TripExpense(
+      id: id ?? this.id,
+      tripId: tripId ?? this.tripId,
+      categoryId: categoryId ?? this.categoryId,
+      amount: amount ?? this.amount,
+      date: date ?? this.date,
+      note: note ?? this.note,
+      splitMode: splitMode ?? this.splitMode,
+      category: category ?? this.category,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'tripId': tripId,
+      'categoryId': categoryId,
+      'amount': amount,
+      'date': date.toIso8601String(),
+      'note': note,
+      'splitMode': splitMode.name,
+    };
+  }
+
+  factory TripExpense.fromMap(Map<String, dynamic> map) {
+    return TripExpense(
+      id: map['id'] as int?,
+      tripId: map['tripId'] as int,
+      categoryId: map['categoryId'] as int,
+      amount: (map['amount'] as num).toDouble(),
+      date: DateTime.parse(map['date'] as String),
+      note: (map['note'] as String?) ?? '',
+      splitMode: TripSplitMode.fromName(map['splitMode'] as String?),
+    );
+  }
+}
+
+class TripBreakdown {
+  final double totalSpent;
+  final double sharedTotal;
+  final double personalTotal;
+  final double excludedTotal;
+  final double yourShare;
+  final Map<int, double> categoryTotals;
+  final int transactionCount;
+
+  const TripBreakdown({
+    required this.totalSpent,
+    required this.sharedTotal,
+    required this.personalTotal,
+    required this.excludedTotal,
+    required this.yourShare,
+    required this.categoryTotals,
+    required this.transactionCount,
+  });
+
+  factory TripBreakdown.compute(Trip trip, List<TripExpense> items) {
+    final people = trip.peopleCount < 1 ? 1 : trip.peopleCount;
+    double shared = 0;
+    double personal = 0;
+    double excluded = 0;
+    final byCategory = <int, double>{};
+
+    for (final item in items) {
+      byCategory[item.categoryId] =
+          (byCategory[item.categoryId] ?? 0) + item.amount;
+      switch (item.splitMode) {
+        case TripSplitMode.split:
+          shared += item.amount;
+        case TripSplitMode.personal:
+          personal += item.amount;
+        case TripSplitMode.excluded:
+          excluded += item.amount;
+      }
+    }
+
+    final share = (shared / people) + personal;
+    return TripBreakdown(
+      totalSpent: shared + personal + excluded,
+      sharedTotal: shared,
+      personalTotal: personal,
+      excludedTotal: excluded,
+      yourShare: share,
+      categoryTotals: byCategory,
+      transactionCount: items.length,
+    );
+  }
+}

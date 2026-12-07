@@ -7,6 +7,7 @@ import '../models.dart';
 import '../database/db_helper.dart';
 import 'dashboard_screen.dart';
 import 'expenses_screen.dart';
+import 'trips_screen.dart';
 import 'categories_screen.dart';
 
 class MainLayout extends StatefulWidget {
@@ -29,13 +30,40 @@ class _MainLayoutState extends State<MainLayout> {
   void initState() {
     super.initState();
     _screens.addAll([
-      DashboardScreen(key: UniqueKey(), onViewAllPressed: () => _onItemTapped(1)),
-      ExpensesScreen(key: UniqueKey()),
-      CategoriesScreen(key: UniqueKey()),
+      _buildScreenForIndex(0),
+      _buildScreenForIndex(1),
+      _buildScreenForIndex(2),
+      _buildScreenForIndex(3),
     ]);
     _preloadExpenseCategories();
     _setupQuickActions();
     _setupPinnedShortcuts();
+  }
+
+  Widget _buildScreenForIndex(int index) {
+    return switch (index) {
+      0 => DashboardScreen(
+          key: UniqueKey(),
+          onViewAllPressed: () => _onItemTapped(1),
+          onDataRestored: _refreshAllScreens,
+        ),
+      1 => ExpensesScreen(key: UniqueKey()),
+      2 => TripsScreen(
+          key: UniqueKey(),
+          onMainExpensesChanged: _refreshAllScreens,
+        ),
+      _ => CategoriesScreen(key: UniqueKey()),
+    };
+  }
+
+  void _refreshAllScreens() {
+    if (!mounted) return;
+    setState(() {
+      for (var i = 0; i < 4; i++) {
+        _screens[i] = _buildScreenForIndex(i);
+      }
+    });
+    _preloadExpenseCategories();
   }
 
   Future<void> _preloadExpenseCategories() async {
@@ -50,11 +78,7 @@ class _MainLayoutState extends State<MainLayout> {
   void _onItemTapped(int index) {
     setState(() {
       _currentIndex = index;
-      _screens[index] = index == 0
-          ? DashboardScreen(key: UniqueKey(), onViewAllPressed: () => _onItemTapped(1))
-          : index == 1
-              ? ExpensesScreen(key: UniqueKey())
-              : CategoriesScreen(key: UniqueKey());
+      _screens[index] = _buildScreenForIndex(index);
     });
   }
 
@@ -81,13 +105,7 @@ class _MainLayoutState extends State<MainLayout> {
         builder: (context) => Dialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           child: _AddExpenseSheet(
-            onAdded: () {
-              setState(() {
-                _screens[0] = DashboardScreen(key: UniqueKey(), onViewAllPressed: () => _onItemTapped(1));
-                _screens[1] = ExpensesScreen(key: UniqueKey());
-                _screens[2] = CategoriesScreen(key: UniqueKey());
-              });
-            },
+            onAdded: _refreshAllScreens,
             initialCategories: _cachedCategories,
           ),
         ),
@@ -156,6 +174,10 @@ class _MainLayoutState extends State<MainLayout> {
           BottomNavigationBarItem(
             icon: Icon(Icons.receipt_long_rounded),
             label: 'Expenses',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.flight_takeoff_rounded),
+            label: 'Trips',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.category_rounded),

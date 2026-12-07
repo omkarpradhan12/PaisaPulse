@@ -12,6 +12,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:paisa_pulse/database/db_helper.dart';
 import 'package:paisa_pulse/main.dart';
 import 'package:paisa_pulse/models.dart';
+import 'package:paisa_pulse/services/backup_service.dart';
 import 'package:paisa_pulse/services/export_service.dart';
 import 'package:paisa_pulse/theme.dart';
 
@@ -22,6 +23,8 @@ class FakeDatabaseHelper extends DatabaseHelper {
   int _nextExpenseId = 1;
   int _nextSummaryId = 1;
   int _nextStatId = 1;
+  int _nextTripId = 1;
+  int _nextTripExpenseId = 1;
 
   final List<ExpenseCategory> categories = [
     ExpenseCategory(
@@ -41,6 +44,8 @@ class FakeDatabaseHelper extends DatabaseHelper {
   final List<ExpenseItem> expenses = [];
   final List<ReportSummary> summaries = [];
   final List<CategoryReportStat> categoryStats = [];
+  final List<Trip> trips = [];
+  final List<TripExpense> tripExpenses = [];
 
   @override
   Future<Database> get database => throw UnimplementedError('Not needed in fake');
@@ -221,6 +226,184 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<Trip> createTrip(Trip trip) async {
+    final created = trip.copyWith(id: _nextTripId++);
+    trips.add(created);
+    return created;
+  }
+
+  @override
+  Future<List<Trip>> readAllTrips() async {
+    final sorted = List<Trip>.from(trips)
+      ..sort((a, b) => b.startDate.compareTo(a.startDate));
+    return sorted;
+  }
+
+  @override
+  Future<int> updateTrip(Trip trip) async {
+    final idx = trips.indexWhere((t) => t.id == trip.id);
+    if (idx == -1) return 0;
+    trips[idx] = trip;
+    return 1;
+  }
+
+  @override
+  Future<int> deleteTrip(int id) async {
+    final before = trips.length;
+    trips.removeWhere((t) => t.id == id);
+    tripExpenses.removeWhere((e) => e.tripId == id);
+    return before - trips.length;
+  }
+
+  @override
+  Future<TripExpense> createTripExpense(TripExpense expense) async {
+    final created = expense.copyWith(id: _nextTripExpenseId++);
+    tripExpenses.add(created);
+    return created;
+  }
+
+  @override
+  Future<List<TripExpense>> readTripExpenses(int tripId) async {
+    final list = tripExpenses.where((e) => e.tripId == tripId).toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
+  }
+
+  @override
+  Future<List<TripExpense>> readAllTripExpenses() async {
+    final list = List<TripExpense>.from(tripExpenses)
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
+  }
+
+  @override
+  Future<int> updateTripExpense(TripExpense expense) async {
+    final idx = tripExpenses.indexWhere((e) => e.id == expense.id);
+    if (idx == -1) return 0;
+    tripExpenses[idx] = expense;
+    return 1;
+  }
+
+  @override
+  Future<int> deleteTripExpense(int id) async {
+    final before = tripExpenses.length;
+    tripExpenses.removeWhere((e) => e.id == id);
+    return before - tripExpenses.length;
+  }
+
+  @override
+  Future<void> restoreBackupData({
+    required List<ExpenseCategory> categories,
+    required List<ExpenseItem> expenses,
+    required List<ReportSummary> reportSummaries,
+    required List<CategoryReportStat> categoryReportStats,
+    required List<Trip> trips,
+    required List<TripExpense> tripExpenses,
+    required bool replaceExisting,
+  }) async {
+    if (replaceExisting) {
+      this.categories
+        ..clear()
+        ..addAll(categories);
+      this.expenses
+        ..clear()
+        ..addAll(expenses);
+      summaries
+        ..clear()
+        ..addAll(reportSummaries);
+      categoryStats
+        ..clear()
+        ..addAll(categoryReportStats);
+      this.trips
+        ..clear()
+        ..addAll(trips);
+      this.tripExpenses
+        ..clear()
+        ..addAll(tripExpenses);
+      return;
+    }
+
+    final catByName = {
+      for (final c in this.categories) c.name.trim().toLowerCase(): c,
+    };
+    final catIdMap = <int, int>{};
+    for (final c in categories) {
+      final key = c.name.trim().toLowerCase();
+      final existing = catByName[key];
+      if (existing != null && existing.id != null) {
+        if (c.id != null) catIdMap[c.id!] = existing.id!;
+      } else {
+        final created = await createCategory(c);
+        catByName[key] = created;
+        if (c.id != null) catIdMap[c.id!] = created.id!;
+      }
+    }
+
+    final existingSigs = {
+      for (final e in this.expenses)
+        '${e.categoryId}|${e.amount}|${e.date.toIso8601String()}|${e.note}',
+    };
+    for (final e in expenses) {
+      final mappedCatId = catIdMap[e.categoryId];
+      if (mappedCatId == null) continue;
+      final sig =
+          '$mappedCatId|${e.amount}|${e.date.toIso8601String()}|${e.note}';
+      if (existingSigs.add(sig)) {
+        await createExpense(
+          ExpenseItem(
+            categoryId: mappedCatId,
+            amount: e.amount,
+            date: e.date,
+            note: e.note,
+          ),
+        );
+      }
+    }
+
+    final existingTripsByKey = {
+      for (final t in this.trips)
+        '${t.name.trim().toLowerCase()}|${t.startDate.toIso8601String()}|${t.createdAt.toIso8601String()}':
+            t,
+    };
+    final tripIdMap = <int, int>{};
+    for (final t in trips) {
+      final key =
+          '${t.name.trim().toLowerCase()}|${t.startDate.toIso8601String()}|${t.createdAt.toIso8601String()}';
+      final existing = existingTripsByKey[key];
+      if (existing != null && existing.id != null) {
+        if (t.id != null) tripIdMap[t.id!] = existing.id!;
+      } else {
+        final created = await createTrip(t.copyWith(clearSettledExpenseId: true));
+        if (t.id != null) tripIdMap[t.id!] = created.id!;
+      }
+    }
+
+    final tripExpSigs = {
+      for (final te in this.tripExpenses)
+        '${te.tripId}|${te.categoryId}|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}',
+    };
+    for (final te in tripExpenses) {
+      final mappedTripId = tripIdMap[te.tripId];
+      final mappedCatId = catIdMap[te.categoryId];
+      if (mappedTripId == null || mappedCatId == null) continue;
+      final sig =
+          '$mappedTripId|$mappedCatId|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}';
+      if (tripExpSigs.add(sig)) {
+        await createTripExpense(
+          TripExpense(
+            tripId: mappedTripId,
+            categoryId: mappedCatId,
+            amount: te.amount,
+            date: te.date,
+            note: te.note,
+            splitMode: te.splitMode,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
   Future<void> close() async {}
 }
 
@@ -257,6 +440,12 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(shareChannel, (call) async {
       return 'dev.fluttercommunity.plus/share/success';
+    });
+
+    const backupChannel = MethodChannel('com.example.paisa_pulse/backup');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(backupChannel, (call) async {
+      return null;
     });
   });
 
@@ -851,5 +1040,190 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Coffee'), findsNothing);
+  });
+
+  test('TripBreakdown 3-way split math and BackupService replace & merge restore', () async {
+    final trip = Trip(
+      id: 1,
+      name: 'Goa 2026',
+      peopleCount: 4,
+      startDate: DateTime(2026, 12, 1),
+    );
+    final items = [
+      TripExpense(
+        id: 1,
+        tripId: 1,
+        categoryId: 1,
+        amount: 1200,
+        date: DateTime(2026, 12, 1),
+        note: 'Dinner',
+        splitMode: TripSplitMode.split,
+      ),
+      TripExpense(
+        id: 2,
+        tripId: 1,
+        categoryId: 2,
+        amount: 400,
+        date: DateTime(2026, 12, 1),
+        note: 'Scooter',
+        splitMode: TripSplitMode.split,
+      ),
+      TripExpense(
+        id: 3,
+        tripId: 1,
+        categoryId: 2,
+        amount: 3000,
+        date: DateTime(2026, 12, 2),
+        note: 'Solo flight',
+        splitMode: TripSplitMode.personal,
+      ),
+      TripExpense(
+        id: 4,
+        tripId: 1,
+        categoryId: 1,
+        amount: 10000,
+        date: DateTime(2026, 12, 2),
+        note: 'Paid by friend',
+        splitMode: TripSplitMode.excluded,
+      ),
+    ];
+
+    final breakdown = TripBreakdown.compute(trip, items);
+    expect(breakdown.totalSpent, 14600);
+    expect(breakdown.sharedTotal, 1600);
+    expect(breakdown.personalTotal, 3000);
+    expect(breakdown.excludedTotal, 10000);
+    // (1600 / 4) + 3000 = 3400
+    expect(breakdown.yourShare, 3400);
+
+    // Backup & Restore round-trip (replace & merge)
+    final tempDir = Directory.systemTemp.createTempSync('paisa_pulse_backup_test_');
+    const pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProviderChannel, (call) async => tempDir.path);
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    await fakeDb.createCategory(
+      ExpenseCategory(
+        name: 'Camping',
+        colorValue: 0xFF00ACC1,
+        iconCodePoint: Icons.bolt.codePoint,
+      ),
+    );
+    await fakeDb.createExpense(
+      ExpenseItem(
+        categoryId: 1,
+        amount: 550,
+        date: DateTime(2026, 12, 5),
+        note: 'Backup meal',
+      ),
+    );
+    await fakeDb.createTrip(trip);
+    await fakeDb.createTripExpense(items.first);
+
+    final backupJson = await BackupService.buildBackupJson(includeXlsxFiles: false);
+    final parsed = BackupService.parseAndValidateBackup(backupJson);
+    expect(parsed.categories.length, 3);
+    expect(parsed.expenses.length, 1);
+    expect(parsed.trips.length, 1);
+    expect(parsed.tripExpenses.length, 1);
+
+    // Replace into wiped DB
+    fakeDb.categories.clear();
+    fakeDb.expenses.clear();
+    fakeDb.trips.clear();
+    fakeDb.tripExpenses.clear();
+    await BackupService.restoreBackup(parsed, mode: BackupRestoreMode.replace);
+    expect(fakeDb.categories.length, 3);
+    expect(fakeDb.expenses.single.note, 'Backup meal');
+    expect(fakeDb.trips.single.name, 'Goa 2026');
+
+    // Merge avoids duplicating existing expense/trip and adds new local-only items
+    await fakeDb.createExpense(
+      ExpenseItem(
+        categoryId: 2,
+        amount: 220,
+        date: DateTime(2026, 12, 6),
+        note: 'Local metro',
+      ),
+    );
+    await BackupService.restoreBackup(parsed, mode: BackupRestoreMode.merge);
+    expect(fakeDb.expenses.length, 2);
+    expect(fakeDb.trips.length, 1);
+    expect(fakeDb.tripExpenses.length, 1);
+  });
+
+  testWidgets('Trips tab creates trip, splits 3-way expenses, and posts share as Trip category',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    Finder navTab(String label) => find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text(label),
+        );
+
+    await tester.tap(navTab('Trips'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('New Trip'));
+    await tester.pumpAndSettle();
+
+    final tripFields = find.byType(TextField);
+    await tester.enterText(tripFields.at(0), 'Manali');
+    await tester.enterText(tripFields.at(1), '4');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Manali'), findsOneWidget);
+    await tester.tap(find.text('Manali'));
+    await tester.pumpAndSettle();
+
+    // Add a Split expense (1000 / 4 = 250)
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    final splitFields = find.byType(TextField);
+    await tester.enterText(splitFields.at(0), '1000');
+    await tester.enterText(splitFields.at(1), 'Hotel');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    // Add a Personal (100%) expense (500)
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    final personalFields = find.byType(TextField);
+    await tester.enterText(personalFields.at(0), '500');
+    await tester.enterText(personalFields.at(1), 'Souvenirs');
+    await tester.tap(find.text('Personal (100%)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    // Add an Excluded expense (2000)
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    final excludedFields = find.byType(TextField);
+    await tester.enterText(excludedFields.at(0), '2000');
+    await tester.enterText(excludedFields.at(1), 'Friend paid cab');
+    await tester.tap(find.text('Excluded'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    // Share = (1000 / 4) + 500 = 750; main expenses still empty before posting
+    expect(find.text('₹ 750'), findsWidgets);
+    expect(fakeDb.expenses, isEmpty);
+
+    // Post share to main Expenses under "Trip" category
+    await tester.tap(find.text('Post Share to Main Expenses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Post Expense'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.expenses.length, 1);
+    expect(fakeDb.expenses.single.amount, 750);
+    expect(fakeDb.categories.any((c) => c.name == 'Trip'), isTrue);
   });
 }
