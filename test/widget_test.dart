@@ -1216,6 +1216,27 @@ void main() {
     expect(find.text('₹ 750'), findsWidgets);
     expect(fakeDb.expenses, isEmpty);
 
+    // Inline people stepper adjusts share live (4 -> 5 => 1000/5 + 500 = 700, then back to 4)
+    await tester.tap(find.byTooltip('Increase people'));
+    await tester.pumpAndSettle();
+    expect(find.text('5 people'), findsOneWidget);
+    expect(find.text('₹ 700'), findsWidgets);
+
+    await tester.tap(find.byTooltip('Decrease people'));
+    await tester.pumpAndSettle();
+    expect(find.text('4 people'), findsOneWidget);
+    expect(find.text('₹ 750'), findsWidgets);
+
+    // Breakdown tab switches cleanly between Pie and Bar
+    await tester.tap(find.text('Breakdown'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PieChart), findsOneWidget);
+    await tester.tap(find.text('Bar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BarChart), findsOneWidget);
+    await tester.tap(find.text('Transactions (3)'));
+    await tester.pumpAndSettle();
+
     // Post share to main Expenses under "Trip" category
     await tester.tap(find.text('Post Share to Main Expenses'));
     await tester.pumpAndSettle();

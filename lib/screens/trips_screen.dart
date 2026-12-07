@@ -6,6 +6,19 @@ import '../database/db_helper.dart';
 import '../models.dart';
 import '../theme.dart';
 
+enum _TripDetailTab { transactions, breakdown }
+
+enum _TripChartMode { pie, bar }
+
+String _formatTripCurrency(double amount) {
+  final format = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '₹ ',
+    decimalDigits: amount == amount.roundToDouble() ? 0 : 2,
+  );
+  return format.format(amount);
+}
+
 class TripsScreen extends StatefulWidget {
   final VoidCallback? onMainExpensesChanged;
 
@@ -50,15 +63,6 @@ class _TripsScreenState extends State<TripsScreen> {
       _trips = trips;
       _breakdowns = breakdowns;
     });
-  }
-
-  String _formatCurrency(double amount) {
-    final format = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: '₹ ',
-      decimalDigits: amount == amount.roundToDouble() ? 0 : 2,
-    );
-    return format.format(amount);
   }
 
   Future<void> _showTripEditor({Trip? existing}) async {
@@ -141,14 +145,46 @@ class _TripsScreenState extends State<TripsScreen> {
       body: _trips.isEmpty
           ? Center(
               child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  'No trips yet.\nTap "New Trip" to track trip expenses separately and split your share when ready.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: AppTheme.getTextMuted(context),
-                    fontSize: 14,
-                  ),
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: AppTheme.primaryBlue.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.luggage_rounded,
+                        color: AppTheme.primaryBlue,
+                        size: 38,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'No trips yet',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Track trip spending separately from your monthly budget and post your split share when ready.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    ElevatedButton.icon(
+                      onPressed: () => _showTripEditor(),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Create First Trip'),
+                    ),
+                  ],
                 ),
               ),
             )
@@ -165,13 +201,13 @@ class _TripsScreenState extends State<TripsScreen> {
 
                 return InkWell(
                   onTap: () => _openTripDetail(trip),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
                   child: Container(
-                    margin: const EdgeInsets.only(bottom: 12),
+                    margin: const EdgeInsets.only(bottom: 14),
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: AppTheme.getCardColor(context),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: AppTheme.getBorderColor(context)),
                     ),
                     child: Column(
@@ -180,13 +216,13 @@ class _TripsScreenState extends State<TripsScreen> {
                         Row(
                           children: [
                             Container(
-                              padding: const EdgeInsets.all(10),
+                              padding: const EdgeInsets.all(11),
                               decoration: BoxDecoration(
                                 color: (trip.isSettled
                                         ? AppTheme.primaryGreen
                                         : AppTheme.primaryBlue)
                                     .withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: BorderRadius.circular(12),
                               ),
                               child: Icon(
                                 Icons.flight_takeoff_rounded,
@@ -249,48 +285,77 @@ class _TripsScreenState extends State<TripsScreen> {
                                 ],
                               ),
                             ),
-                            IconButton(
+                            PopupMenuButton<String>(
                               icon: Icon(
-                                Icons.edit_outlined,
-                                size: 18,
+                                Icons.more_vert,
                                 color: AppTheme.getTextMuted(context),
+                                size: 20,
                               ),
-                              tooltip: 'Edit trip',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _showTripEditor(existing: trip),
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.delete_outline,
-                                size: 18,
-                                color: AppTheme.primaryRed,
-                              ),
-                              tooltip: 'Delete trip',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _deleteTrip(trip),
+                              color: AppTheme.getCardColor(context),
+                              onSelected: (action) {
+                                if (action == 'edit') {
+                                  _showTripEditor(existing: trip);
+                                } else if (action == 'delete') {
+                                  _deleteTrip(trip);
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'edit',
+                                  child: Text('Edit Trip'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'delete',
+                                  child: Text(
+                                    'Delete Trip',
+                                    style: TextStyle(color: AppTheme.primaryRed),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
                         const SizedBox(height: 12),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'Total: ${_formatCurrency(summary.totalSpent)} (${summary.transactionCount} items)',
-                              style: TextStyle(
-                                color: AppTheme.getTextMuted(context),
-                                fontSize: 12,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTheme.getBgColor(context),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _buildCardMetric(
+                                  context,
+                                  'Total (${summary.transactionCount})',
+                                  _formatTripCurrency(summary.totalSpent),
+                                  AppTheme.getTextMain(context),
+                                ),
                               ),
-                            ),
-                            Text(
-                              'Your share: ${_formatCurrency(summary.yourShare)}',
-                              style: const TextStyle(
-                                color: AppTheme.primaryGreen,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
+                              Expanded(
+                                child: _buildCardMetric(
+                                  context,
+                                  'Split ÷ ${trip.peopleCount}',
+                                  _formatTripCurrency(
+                                    summary.sharedTotal / trip.peopleCount,
+                                  ),
+                                  AppTheme.primaryBlue,
+                                ),
                               ),
-                            ),
-                          ],
+                              Expanded(
+                                child: _buildCardMetric(
+                                  context,
+                                  'Your Share',
+                                  _formatTripCurrency(summary.yourShare),
+                                  AppTheme.primaryGreen,
+                                  alignEnd: true,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -298,6 +363,40 @@ class _TripsScreenState extends State<TripsScreen> {
                 );
               },
             ),
+    );
+  }
+
+  Widget _buildCardMetric(
+    BuildContext context,
+    String label,
+    String value,
+    Color valueColor, {
+    bool alignEnd = false,
+  }) {
+    return Column(
+      crossAxisAlignment:
+          alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: AppTheme.getTextMuted(context),
+            fontSize: 11,
+          ),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: TextStyle(
+              color: valueColor,
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -321,6 +420,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   late Trip _trip;
   List<TripExpense> _expenses = [];
   List<ExpenseCategory> _categories = [];
+  _TripDetailTab _activeTab = _TripDetailTab.transactions;
+  _TripChartMode _chartMode = _TripChartMode.pie;
 
   @override
   void initState() {
@@ -347,15 +448,6 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     });
   }
 
-  String _formatCurrency(double amount) {
-    final format = NumberFormat.currency(
-      locale: 'en_IN',
-      symbol: '₹ ',
-      decimalDigits: amount == amount.roundToDouble() ? 0 : 2,
-    );
-    return format.format(amount);
-  }
-
   ExpenseCategory _resolveCategory(int categoryId) {
     return _categories.firstWhere(
       (c) => c.id == categoryId,
@@ -365,6 +457,14 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         iconCodePoint: Icons.category.codePoint,
       ),
     );
+  }
+
+  Future<void> _updatePeopleCount(int delta) async {
+    final next = (_trip.peopleCount + delta).clamp(1, 999);
+    if (next == _trip.peopleCount) return;
+    final updated = _trip.copyWith(peopleCount: next);
+    setState(() => _trip = updated);
+    await _dbHelper.updateTrip(updated);
   }
 
   Future<void> _editTrip() async {
@@ -386,21 +486,32 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     if (!mounted) return;
     await showDialog(
       context: context,
-      builder: (context) => _TripExpenseDialog(
-        tripId: _trip.id!,
-        categories: cats,
-        existing: existing,
-        defaultDate: _trip.startDate,
-        onSaved: (item) async {
-          if (existing == null) {
-            await _dbHelper.createTripExpense(item);
-          } else {
-            await _dbHelper.updateTripExpense(item);
-          }
-          await _loadData();
-        },
+      builder: (context) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: _TripExpenseDialog(
+          tripId: _trip.id!,
+          categories: cats,
+          existing: existing,
+          defaultDate: _trip.startDate,
+          onSaved: (item) async {
+            if (existing == null) {
+              await _dbHelper.createTripExpense(item);
+            } else {
+              await _dbHelper.updateTripExpense(item);
+            }
+            await _loadData();
+          },
+        ),
       ),
     );
+  }
+
+  Future<void> _cycleSplitMode(TripExpense item) async {
+    const order = TripSplitMode.values;
+    final nextMode = order[(order.indexOf(item.splitMode) + 1) % order.length];
+    final updated = item.copyWith(splitMode: nextMode);
+    await _dbHelper.updateTripExpense(updated);
+    await _loadData();
   }
 
   Future<void> _deleteTripExpense(TripExpense item) async {
@@ -438,7 +549,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           ScaffoldMessenger.of(this.context).showSnackBar(
             SnackBar(
               content: Text(
-                'Added ${_formatCurrency(amount)} to Expenses under "Trip"',
+                'Added ${_formatTripCurrency(amount)} to Expenses under "Trip"',
               ),
               backgroundColor: AppTheme.primaryGreen,
             ),
@@ -470,349 +581,723 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         child: const Icon(Icons.add, color: Colors.white),
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 92),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 92),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _buildStatCard(
-                    'Trip Total',
-                    _formatCurrency(breakdown.totalSpent),
-                    AppTheme.primaryBlue,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildStatCard(
-                    'Your Share',
-                    _formatCurrency(breakdown.yourShare),
-                    AppTheme.primaryGreen,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildStatCard(
-                    'People',
-                    '${_trip.peopleCount}',
-                    const Color(0xFF8E24AA),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.getCardColor(context),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: AppTheme.primaryGreen.withValues(alpha: 0.45),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Split (${_formatCurrency(breakdown.sharedTotal)} ÷ ${_trip.peopleCount}) + Personal (${_formatCurrency(breakdown.personalTotal)}) = ${_formatCurrency(breakdown.yourShare)}',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13,
-                    ),
-                  ),
-                  if (breakdown.excludedTotal > 0) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Excluded from split: ${_formatCurrency(breakdown.excludedTotal)}',
-                      style: TextStyle(
-                        color: AppTheme.getTextMuted(context),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 10),
-                  ElevatedButton.icon(
-                    onPressed: () => _postShareToMainExpenses(breakdown),
-                    icon: const Icon(Icons.post_add_rounded, size: 18),
-                    label: Text(
-                      _trip.isSettled
-                          ? 'Post Another Share to Main Expenses'
-                          : 'Post Share to Main Expenses',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Category Breakdown',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 12),
-            if (breakdown.totalSpent > 0) ...[
-              SizedBox(
-                height: 170,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    PieChart(
-                      PieChartData(
-                        sectionsSpace: 0,
-                        centerSpaceRadius: 36,
-                        sections: breakdown.categoryTotals.entries.map((entry) {
-                          final cat = _resolveCategory(entry.key);
-                          return PieChartSectionData(
-                            color: cat.color,
-                            value: entry.value,
-                            title:
-                                '${((entry.value / breakdown.totalSpent) * 100).toStringAsFixed(0)}%',
-                            radius: 44,
-                            titleStyle: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _formatCurrency(breakdown.totalSpent),
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
-                        ),
-                        Text(
-                          'Trip Total',
-                          style: TextStyle(
-                            color: AppTheme.getTextMuted(context),
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              ...breakdown.categoryTotals.entries.map((entry) {
-                final cat = _resolveCategory(entry.key);
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: cat.color,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Icon(cat.icon, size: 13, color: Colors.white),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          cat.name,
-                          style: const TextStyle(fontSize: 12),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Text(
-                        _formatCurrency(entry.value),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }),
-            ] else
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Text(
-                  'No trip expenses yet. Tap + to add one.',
-                  style: TextStyle(color: AppTheme.getTextMuted(context)),
-                ),
-              ),
-            const SizedBox(height: 20),
-            const Text(
-              'Trip Transactions',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 8),
-            ..._expenses.map((item) {
-              final cat = _resolveCategory(item.categoryId);
-              final modeColor = switch (item.splitMode) {
-                TripSplitMode.split => AppTheme.primaryBlue,
-                TripSplitMode.personal => AppTheme.primaryGreen,
-                TripSplitMode.excluded => AppTheme.getTextMuted(context),
-              };
-              return Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppTheme.getCardColor(context),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppTheme.getBorderColor(context)),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: cat.color,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(cat.icon, color: Colors.white, size: 20),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  cat.name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: modeColor.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Text(
-                                  item.splitMode.label,
-                                  style: TextStyle(
-                                    color: modeColor,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (item.note.isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              item.note,
-                              style: TextStyle(
-                                color: AppTheme.getTextMuted(context),
-                                fontSize: 12,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                          const SizedBox(height: 2),
-                          Text(
-                            DateFormat('dd-MM-yyyy').format(item.date),
-                            style: TextStyle(
-                              color: AppTheme.getTextMuted(context),
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      _formatCurrency(item.amount),
-                      style: TextStyle(
-                        color: item.splitMode == TripSplitMode.excluded
-                            ? AppTheme.getTextMuted(context)
-                            : AppTheme.primaryGreen,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        decoration: item.splitMode == TripSplitMode.excluded
-                            ? TextDecoration.lineThrough
-                            : null,
-                      ),
-                    ),
-                    IconButton(
-                      icon: Icon(
-                        Icons.edit_outlined,
-                        size: 18,
-                        color: AppTheme.getTextMuted(context),
-                      ),
-                      tooltip: 'Edit trip expense',
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.all(6),
-                      constraints: const BoxConstraints(),
-                      onPressed: () => _addOrEditTripExpense(existing: item),
-                    ),
-                    IconButton(
-                      icon: const Icon(
-                        Icons.delete_outline,
-                        size: 18,
-                        color: AppTheme.primaryRed,
-                      ),
-                      tooltip: 'Delete trip expense',
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.all(6),
-                      constraints: const BoxConstraints(),
-                      onPressed: () => _deleteTripExpense(item),
-                    ),
-                  ],
-                ),
-              );
-            }),
+            _buildHeroSummaryCard(breakdown),
+            const SizedBox(height: 16),
+            _buildTabSwitch(),
+            const SizedBox(height: 14),
+            if (_activeTab == _TripDetailTab.transactions)
+              _buildTransactionsSection()
+            else
+              _buildBreakdownSection(breakdown),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildStatCard(String title, String value, Color color) {
+  Widget _buildHeroSummaryCard(TripBreakdown breakdown) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppTheme.getCardColor(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: AppTheme.primaryGreen.withValues(alpha: 0.45),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Your Share',
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatTripCurrency(breakdown.yourShare),
+                      style: const TextStyle(
+                        color: AppTheme.primaryGreen,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 24,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.remove, size: 16),
+                      tooltip: 'Decrease people',
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(),
+                      onPressed: _trip.peopleCount > 1
+                          ? () => _updatePeopleCount(-1)
+                          : null,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        '${_trip.peopleCount} ${_trip.peopleCount == 1 ? 'person' : 'people'}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add, size: 16),
+                      tooltip: 'Increase people',
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(),
+                      onPressed: () => _updatePeopleCount(1),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              _buildChip(
+                'Total: ${_formatTripCurrency(breakdown.totalSpent)}',
+                AppTheme.getTextMain(context),
+              ),
+              _buildChip(
+                'Split: ${_formatTripCurrency(breakdown.sharedTotal)} ÷ ${_trip.peopleCount}',
+                AppTheme.primaryBlue,
+              ),
+              if (breakdown.personalTotal > 0)
+                _buildChip(
+                  'Personal: ${_formatTripCurrency(breakdown.personalTotal)}',
+                  AppTheme.primaryGreen,
+                ),
+              if (breakdown.excludedTotal > 0)
+                _buildChip(
+                  'Excluded: ${_formatTripCurrency(breakdown.excludedTotal)}',
+                  AppTheme.getTextMuted(context),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: () => _postShareToMainExpenses(breakdown),
+              icon: const Icon(Icons.post_add_rounded, size: 18),
+              label: Text(
+                _trip.isSettled
+                    ? 'Post Another Share to Main Expenses'
+                    : 'Post Share to Main Expenses',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChip(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppTheme.getBgColor(context),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabSwitch() {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Row(
+        children: [
+          _buildSegmentItem(
+            label: 'Transactions (${_expenses.length})',
+            icon: Icons.receipt_long_rounded,
+            selected: _activeTab == _TripDetailTab.transactions,
+            onTap: () =>
+                setState(() => _activeTab = _TripDetailTab.transactions),
+          ),
+          _buildSegmentItem(
+            label: 'Breakdown',
+            icon: Icons.pie_chart_outline_rounded,
+            selected: _activeTab == _TripDetailTab.breakdown,
+            onTap: () => setState(() => _activeTab = _TripDetailTab.breakdown),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSegmentItem({
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppTheme.primaryGreen.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected
+                    ? AppTheme.primaryGreen
+                    : AppTheme.getTextMuted(context),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  color: selected
+                      ? AppTheme.primaryGreen
+                      : AppTheme.getTextMuted(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTransactionsSection() {
+    if (_expenses.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: AppTheme.getCardColor(context),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppTheme.getBorderColor(context)),
+        ),
+        child: Column(
+          children: [
+            Icon(
+              Icons.receipt_long_outlined,
+              size: 32,
+              color: AppTheme.getTextMuted(context),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'No trip expenses yet. Tap + to add one.',
+              style: TextStyle(color: AppTheme.getTextMuted(context)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'Tap a card to edit, or tap the split tag to switch mode.',
             style: TextStyle(
               color: AppTheme.getTextMuted(context),
               fontSize: 11,
             ),
           ),
-          const SizedBox(height: 6),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              value,
-              style: TextStyle(
-                color: color,
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
+        ),
+        ..._expenses.map((item) {
+          final cat = _resolveCategory(item.categoryId);
+          final modeColor = switch (item.splitMode) {
+            TripSplitMode.split => AppTheme.primaryBlue,
+            TripSplitMode.personal => AppTheme.primaryGreen,
+            TripSplitMode.excluded => AppTheme.getTextMuted(context),
+          };
+          final shortLabel = switch (item.splitMode) {
+            TripSplitMode.split => 'Split',
+            TripSplitMode.personal => '100% Mine',
+            TripSplitMode.excluded => 'Excluded',
+          };
+
+          return InkWell(
+            onTap: () => _addOrEditTripExpense(existing: item),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.getCardColor(context),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.getBorderColor(context)),
+              ),
+              child: IntrinsicHeight(
+                child: Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      decoration: BoxDecoration(
+                        color: cat.color,
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(12),
+                          bottomLeft: Radius.circular(12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      margin: const EdgeInsets.symmetric(vertical: 12),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: cat.color.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(cat.icon, color: cat.color, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              cat.name,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (item.note.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                item.note,
+                                style: TextStyle(
+                                  color: AppTheme.getTextMuted(context),
+                                  fontSize: 12,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                            const SizedBox(height: 2),
+                            Text(
+                              DateFormat('dd MMM yyyy').format(item.date),
+                              style: TextStyle(
+                                color: AppTheme.getTextMuted(context),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            _formatTripCurrency(item.amount),
+                            style: TextStyle(
+                              color: item.splitMode == TripSplitMode.excluded
+                                  ? AppTheme.getTextMuted(context)
+                                  : AppTheme.primaryGreen,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15,
+                              decoration:
+                                  item.splitMode == TripSplitMode.excluded
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          InkWell(
+                            onTap: () => _cycleSplitMode(item),
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: modeColor.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                shortLabel,
+                                style: TextStyle(
+                                  color: modeColor,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close,
+                        size: 18,
+                        color: AppTheme.primaryRed,
+                      ),
+                      tooltip: 'Delete trip expense',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _deleteTripExpense(item),
+                    ),
+                  ],
+                ),
               ),
             ),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildBreakdownSection(TripBreakdown breakdown) {
+    if (breakdown.totalSpent <= 0) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            'Add trip expenses to see the category breakdown.',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
           ),
+        ),
+      );
+    }
+
+    final sortedEntries = breakdown.categoryTotals.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Category Breakdown',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildChartToggleChip(
+                      'Pie',
+                      Icons.pie_chart_outline,
+                      _chartMode == _TripChartMode.pie,
+                      () => setState(() => _chartMode = _TripChartMode.pie),
+                    ),
+                    _buildChartToggleChip(
+                      'Bar',
+                      Icons.bar_chart_rounded,
+                      _chartMode == _TripChartMode.bar,
+                      () => setState(() => _chartMode = _TripChartMode.bar),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_chartMode == _TripChartMode.pie)
+            SizedBox(
+              height: 185,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  PieChart(
+                    PieChartData(
+                      sectionsSpace: 0,
+                      centerSpaceRadius: 38,
+                      sections: sortedEntries.map((entry) {
+                        final cat = _resolveCategory(entry.key);
+                        return PieChartSectionData(
+                          color: cat.color,
+                          value: entry.value,
+                          title:
+                              '${((entry.value / breakdown.totalSpent) * 100).toStringAsFixed(0)}%',
+                          radius: 46,
+                          titleStyle: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _formatTripCurrency(breakdown.totalSpent),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                        ),
+                      ),
+                      Text(
+                        'Trip Total',
+                        style: TextStyle(
+                          color: AppTheme.getTextMuted(context),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            )
+          else
+            SizedBox(
+              height: 190,
+              child: BarChart(
+                BarChartData(
+                  alignment: BarChartAlignment.spaceAround,
+                  maxY: sortedEntries.first.value * 1.2,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: AppTheme.getBorderColor(context),
+                      strokeWidth: 1,
+                    ),
+                  ),
+                  borderData: FlBorderData(show: false),
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    rightTitles: const AxisTitles(
+                        sideTitles: SideTitles(showTitles: false)),
+                    leftTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 44,
+                        getTitlesWidget: (value, meta) {
+                          if (value == meta.max) return const SizedBox.shrink();
+                          final label = value >= 1000
+                              ? '₹${(value / 1000).toStringAsFixed(value % 1000 == 0 ? 0 : 1)}k'
+                              : '₹${value.toInt()}';
+                          return SideTitleWidget(
+                            meta: meta,
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                color: AppTheme.getTextMuted(context),
+                                fontSize: 10,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 26,
+                        getTitlesWidget: (value, meta) {
+                          final idx = value.toInt();
+                          if (idx < 0 || idx >= sortedEntries.length) {
+                            return const SizedBox.shrink();
+                          }
+                          final name =
+                              _resolveCategory(sortedEntries[idx].key).name;
+                          final short = name.length > 7
+                              ? '${name.substring(0, 6)}…'
+                              : name;
+                          return SideTitleWidget(
+                            meta: meta,
+                            space: 5,
+                            child: Text(
+                              short,
+                              style: TextStyle(
+                                color: AppTheme.getTextMuted(context),
+                                fontSize: 10,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  barGroups: sortedEntries.asMap().entries.map((entry) {
+                    final cat = _resolveCategory(entry.value.key);
+                    return BarChartGroupData(
+                      x: entry.key,
+                      barRods: [
+                        BarChartRodData(
+                          toY: entry.value.value,
+                          color: cat.color,
+                          width: sortedEntries.length > 6 ? 14 : 22,
+                          borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(6),
+                          ),
+                        ),
+                      ],
+                    );
+                  }).toList(),
+                ),
+              ),
+            ),
+          const SizedBox(height: 16),
+          ...sortedEntries.map((entry) {
+            final cat = _resolveCategory(entry.key);
+            final pct = (entry.value / breakdown.totalSpent) * 100;
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                children: [
+                  Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: cat.color,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Icon(cat.icon, size: 14, color: Colors.white),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      cat.name,
+                      style: const TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    _formatTripCurrency(entry.value),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '(${pct.toStringAsFixed(1)}%)',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: AppTheme.getTextMuted(context),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
         ],
+      ),
+    );
+  }
+
+  Widget _buildChartToggleChip(
+    String label,
+    IconData icon,
+    bool selected,
+    VoidCallback onTap,
+  ) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? AppTheme.primaryGreen.withValues(alpha: 0.16)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: selected
+                  ? AppTheme.primaryGreen
+                  : AppTheme.getTextMuted(context),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                color: selected
+                    ? AppTheme.primaryGreen
+                    : AppTheme.getTextMuted(context),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1044,26 +1529,60 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
   @override
   Widget build(BuildContext context) {
     final validCats = widget.categories.where((c) => c.id != null).toList();
-    return AlertDialog(
-      backgroundColor: AppTheme.getCardColor(context),
-      title: Text(widget.existing == null ? 'Add Trip Expense' : 'Edit Trip Expense'),
-      content: SingleChildScrollView(
+    return SingleChildScrollView(
+      child: Container(
+        color: AppTheme.getCardColor(context),
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+          top: 20,
+          left: 20,
+          right: 20,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  widget.existing == null
+                      ? 'Add Trip Expense'
+                      : 'Edit Trip Expense',
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(Icons.close, color: AppTheme.getTextMuted(context)),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
             TextField(
               controller: _amountController,
               autofocus: widget.existing == null,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
+              style: const TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+                color: AppTheme.primaryGreen,
+              ),
               decoration: InputDecoration(
-                labelText: 'Amount',
+                hintText: '0.00',
                 prefixText: '₹ ',
+                prefixStyle: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.primaryGreen,
+                ),
                 errorText: _amountError,
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             DropdownButtonFormField<int>(
               initialValue: validCats.any((c) => c.id == _selectedCategoryId)
                   ? _selectedCategoryId
@@ -1074,7 +1593,13 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
                   .map(
                     (c) => DropdownMenuItem<int>(
                       value: c.id,
-                      child: Text(c.name, overflow: TextOverflow.ellipsis),
+                      child: Row(
+                        children: [
+                          Icon(c.icon, color: c.color, size: 18),
+                          const SizedBox(width: 8),
+                          Text(c.name, overflow: TextOverflow.ellipsis),
+                        ],
+                      ),
                     ),
                   )
                   .toList(),
@@ -1102,7 +1627,17 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
               },
               child: InputDecorator(
                 decoration: const InputDecoration(labelText: 'Date'),
-                child: Text(DateFormat('dd MMM yyyy').format(_selectedDate)),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(DateFormat('dd MMM yyyy').format(_selectedDate)),
+                    Icon(
+                      Icons.calendar_today,
+                      size: 16,
+                      color: AppTheme.getTextMuted(context),
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 14),
@@ -1114,34 +1649,60 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
               ),
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: TripSplitMode.values.map((mode) {
-                final selected = _splitMode == mode;
-                return ChoiceChip(
-                  label: Text(mode.label),
-                  selected: selected,
-                  onSelected: (_) => setState(() => _splitMode = mode),
-                );
-              }).toList(),
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: AppTheme.getBgColor(context),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.getBorderColor(context)),
+              ),
+              child: Row(
+                children: TripSplitMode.values.map((mode) {
+                  final selected = _splitMode == mode;
+                  return Expanded(
+                    child: InkWell(
+                      onTap: () => setState(() => _splitMode = mode),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 8,
+                          horizontal: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? AppTheme.primaryGreen.withValues(alpha: 0.18)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          mode.label,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.normal,
+                            color: selected
+                                ? AppTheme.primaryGreen
+                                : AppTheme.getTextMuted(context),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _isSaving ? null : _save,
+                child: const Text('Save'),
+              ),
             ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.pop(context),
-          child: Text(
-            'Cancel',
-            style: TextStyle(color: AppTheme.getTextMuted(context)),
-          ),
-        ),
-        ElevatedButton(
-          onPressed: _isSaving ? null : _save,
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }
