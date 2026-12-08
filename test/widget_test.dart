@@ -1216,6 +1216,27 @@ void main() {
     expect(find.text('₹ 750'), findsWidgets);
     expect(fakeDb.expenses, isEmpty);
 
+    // Inline people stepper adjusts share live (4 -> 5 => 1000/5 + 500 = 700, then back to 4)
+    await tester.tap(find.byTooltip('Increase people'));
+    await tester.pumpAndSettle();
+    expect(find.text('5 people'), findsOneWidget);
+    expect(find.text('₹ 700'), findsWidgets);
+
+    await tester.tap(find.byTooltip('Decrease people'));
+    await tester.pumpAndSettle();
+    expect(find.text('4 people'), findsOneWidget);
+    expect(find.text('₹ 750'), findsWidgets);
+
+    // Breakdown tab switches cleanly between Pie and Bar
+    await tester.tap(find.text('Breakdown'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PieChart), findsOneWidget);
+    await tester.tap(find.text('Bar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BarChart), findsOneWidget);
+    await tester.tap(find.text('Transactions (3)'));
+    await tester.pumpAndSettle();
+
     // Post share to main Expenses under "Trip" category
     await tester.tap(find.text('Post Share to Main Expenses'));
     await tester.pumpAndSettle();
@@ -1225,5 +1246,56 @@ void main() {
     expect(fakeDb.expenses.length, 1);
     expect(fakeDb.expenses.single.amount, 750);
     expect(fakeDb.categories.any((c) => c.name == 'Trip'), isTrue);
+  });
+
+  testWidgets('Trip shortcuts pin per-trip/general shortcuts and launch into Add Trip Expense',
+      (WidgetTester tester) async {
+    final trip = await fakeDb.createTrip(
+      Trip(
+        name: 'Goa 2026',
+        peopleCount: 3,
+        startDate: DateTime(2026, 12, 10),
+      ),
+    );
+
+    final calls = <MethodCall>[];
+    const shortcutChannel = MethodChannel('com.example.paisa_pulse/shortcuts');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shortcutChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'getInitialShortcutPayload') {
+        return {'action': 'add_trip_expense', 'tripId': trip.id};
+      }
+      if (call.method == 'pinAddTripExpenseShortcut') {
+        return true;
+      }
+      return null;
+    });
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Cold-start deep link opened Goa 2026 and popped Add Trip Expense directly
+    expect(find.text('Add Trip Expense'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Goa 2026'), findsOneWidget);
+
+    // Pin per-trip shortcut from TripDetailScreen
+    await tester.tap(find.byTooltip('Pin Shortcut for This Trip'));
+    await tester.pumpAndSettle();
+    final perTripPin = calls.lastWhere((c) => c.method == 'pinAddTripExpenseShortcut');
+    final args = Map<String, dynamic>.from(perTripPin.arguments as Map);
+    expect(args['tripId'], trip.id);
+    expect(args['tripName'], 'Goa 2026');
+
+    // Navigate back to Trips tab and pin general Trip Expense shortcut
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Pin Trip Expense Shortcut'));
+    await tester.pumpAndSettle();
+    final generalPin = calls.last;
+    expect(generalPin.method, 'pinAddTripExpenseShortcut');
+    expect(Map<String, dynamic>.from(generalPin.arguments as Map), isEmpty);
   });
 }

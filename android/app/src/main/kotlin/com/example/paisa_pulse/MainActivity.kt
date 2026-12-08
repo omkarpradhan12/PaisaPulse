@@ -15,8 +15,11 @@ class MainActivity : FlutterActivity() {
         private const val SHORTCUT_CHANNEL = "com.example.paisa_pulse/shortcuts"
         private const val BACKUP_CHANNEL = "com.example.paisa_pulse/backup"
         private const val EXTRA_SHORTCUT_ACTION = "shortcut_action"
+        private const val EXTRA_SHORTCUT_TRIP_ID = "shortcut_trip_id"
         private const val ACTION_ADD_EXPENSE = "add_expense"
+        private const val ACTION_ADD_TRIP_EXPENSE = "add_trip_expense"
         private const val PIN_SHORTCUT_ID = "pin_add_expense"
+        private const val PIN_TRIP_SHORTCUT_ID = "pin_add_trip_expense"
         private const val REQUEST_CREATE_BACKUP = 4101
         private const val REQUEST_OPEN_BACKUP = 4102
     }
@@ -30,15 +33,42 @@ class MainActivity : FlutterActivity() {
         shortcutChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHORTCUT_CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getInitialShortcutPayload" -> {
+                        result.success(consumeShortcutPayload(intent))
+                    }
                     "getInitialShortcutAction" -> {
-                        val action = intent?.getStringExtra(EXTRA_SHORTCUT_ACTION)
-                        if (action != null) {
-                            intent?.removeExtra(EXTRA_SHORTCUT_ACTION)
-                        }
-                        result.success(action)
+                        val payload = consumeShortcutPayload(intent)
+                        result.success(payload?.get("action"))
                     }
                     "pinAddExpenseShortcut" -> {
-                        result.success(requestPinAddExpenseShortcut())
+                        result.success(
+                            requestPinShortcut(
+                                shortcutId = PIN_SHORTCUT_ID,
+                                shortLabel = "Add Expense",
+                                longLabel = "Add a new expense",
+                                iconRes = R.drawable.add_icon,
+                                action = ACTION_ADD_EXPENSE,
+                                tripId = null
+                            )
+                        )
+                    }
+                    "pinAddTripExpenseShortcut" -> {
+                        val tripId = call.argument<Int>("tripId")
+                        val tripName = call.argument<String>("tripName")?.trim()
+                        val hasTrip = tripId != null && !tripName.isNullOrEmpty()
+                        val shortcutId = if (hasTrip) "pin_trip_$tripId" else PIN_TRIP_SHORTCUT_ID
+                        val shortLabel = if (hasTrip) tripName!!.take(25) else "Trip Expense"
+                        val longLabel = if (hasTrip) "Add expense to $tripName" else "Add a trip expense"
+                        result.success(
+                            requestPinShortcut(
+                                shortcutId = shortcutId,
+                                shortLabel = shortLabel,
+                                longLabel = longLabel,
+                                iconRes = R.drawable.trip_add_icon,
+                                action = ACTION_ADD_TRIP_EXPENSE,
+                                tripId = tripId
+                            )
+                        )
                     }
                     else -> result.notImplemented()
                 }
@@ -102,11 +132,25 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val action = intent.getStringExtra(EXTRA_SHORTCUT_ACTION)
-        if (action != null) {
-            intent.removeExtra(EXTRA_SHORTCUT_ACTION)
-            shortcutChannel?.invokeMethod("onShortcutAction", action)
+        val payload = consumeShortcutPayload(intent)
+        if (payload != null) {
+            shortcutChannel?.invokeMethod("onShortcutAction", payload)
         }
+    }
+
+    private fun consumeShortcutPayload(targetIntent: Intent?): Map<String, Any?>? {
+        val action = targetIntent?.getStringExtra(EXTRA_SHORTCUT_ACTION) ?: return null
+        val tripId = if (targetIntent.hasExtra(EXTRA_SHORTCUT_TRIP_ID)) {
+            targetIntent.getIntExtra(EXTRA_SHORTCUT_TRIP_ID, -1).takeIf { it >= 0 }
+        } else {
+            null
+        }
+        targetIntent.removeExtra(EXTRA_SHORTCUT_ACTION)
+        targetIntent.removeExtra(EXTRA_SHORTCUT_TRIP_ID)
+        return mapOf(
+            "action" to action,
+            "tripId" to tripId
+        )
     }
 
     @Deprecated("Deprecated in Java")
@@ -158,7 +202,14 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    private fun requestPinAddExpenseShortcut(): Boolean {
+    private fun requestPinShortcut(
+        shortcutId: String,
+        shortLabel: String,
+        longLabel: String,
+        iconRes: Int,
+        action: String,
+        tripId: Int?
+    ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return false
         }
@@ -168,15 +219,18 @@ class MainActivity : FlutterActivity() {
         }
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            putExtra(EXTRA_SHORTCUT_ACTION, ACTION_ADD_EXPENSE)
+            this.action = Intent.ACTION_VIEW
+            putExtra(EXTRA_SHORTCUT_ACTION, action)
+            if (tripId != null) {
+                putExtra(EXTRA_SHORTCUT_TRIP_ID, tripId)
+            }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
-        val pinShortcutInfo = ShortcutInfo.Builder(this, PIN_SHORTCUT_ID)
-            .setShortLabel("Add Expense")
-            .setLongLabel("Add a new expense")
-            .setIcon(Icon.createWithResource(this, R.drawable.add_icon))
+        val pinShortcutInfo = ShortcutInfo.Builder(this, shortcutId)
+            .setShortLabel(shortLabel)
+            .setLongLabel(longLabel)
+            .setIcon(Icon.createWithResource(this, iconRes))
             .setIntent(launchIntent)
             .build()
 
