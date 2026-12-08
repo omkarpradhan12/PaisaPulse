@@ -13,10 +13,14 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 | :---: | :---: | :---: |
 | <img src="ss/dashboard_trend.png" width="260" alt="Daily Spend Trend Chart" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> | <img src="ss/report_editor.png" width="260" alt="Loaded Report Editor" /> |
 
-### Trips & Split Calculator
-| Trips List & Shortcuts | Trip Details & Split Tags | Trip Analytics Breakdown |
+### Trips, Balances & Split Calculator
+| Trips List & Shortcuts | Trip Details, Payer & Settled | Balances & Pending Settlements |
 | :---: | :---: | :---: |
-| <img src="ss/trips_list.png" width="260" alt="Trips List Screen" /> | <img src="ss/trip_detail.png" width="260" alt="Trip Details and Split Tags" /> | <img src="ss/trip_breakdown.png" width="260" alt="Trip Breakdown Chart" /> |
+| <img src="ss/trips_list.png" width="260" alt="Trips List Screen" /> | <img src="ss/trip_detail.png" width="260" alt="Trip Details with Paid By and Settled Tags" /> | <img src="ss/trip_balances.png" width="260" alt="Trip Balances and Pending Settlements" /> |
+
+| Add / Edit Trip Expense | Trip Analytics Breakdown |
+| :---: | :---: |
+| <img src="ss/trip_add_expense.png" width="260" alt="Trip Expense Dialog with Paid By and Settled Toggle" /> | <img src="ss/trip_breakdown.png" width="260" alt="Trip Breakdown Chart" /> |
 
 ### Expenses, Quick Entry & Full Backup
 | Expenses List & Filters | Add Expense Dialog | Full Data Backup & Restore |
@@ -46,9 +50,10 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Centered floating action button on the Expenses tab for quick entry without obscuring totals.
   - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.
 
-- **Trips & Split Calculator**
-  - Dedicated **Trips** tab backed by separate SQLite tables (`trips` and `trip_expenses`), keeping trip spending isolated from main totals and monthly auto-export until settled.
-  - Supports all standard and custom categories per trip, category breakdown charts, and a 3-way split mode per expense (**Split**, **Personal (100%)**, or **Excluded**).
+- **Trips, Balances & Split Calculator**
+  - Dedicated **Trips** tab backed by separate SQLite tables (`trips` and `trip_expenses`), keeping trip spending isolated from main totals and monthly auto-export until posted.
+  - Customize trip members (`Me` + editable friend names), pick **Paid by** per expense, use 3-way split modes (**Split**, **Personal (100%)** assigned to `Me`, or **Excluded**), and toggle any split expense as **Settled / Pending** in 1 tap (so pre-paid bookings stay in your trip total without cluttering pending friend debts).
+  - **Balances Dashboard:** Shows **Running Totals & Pending**, a **Who Paid How Much** breakdown per member, and **Pending Settlements** ("Who Owes Whom") computed only from unsettled split expenses, plus **Settle All**.
   - **Post Share to Main Expenses:** Computes `(shared ÷ people) + personal` and posts your share into the main `expenses` table under the **Trip** category.
   - **Trip Shortcuts:** Pin a general **Trip Expense** shortcut from the Trips tab or a per-trip shortcut right from inside any trip (`Icons.add_to_home_screen`) to jump straight into adding a trip expense.
 
@@ -79,7 +84,7 @@ lib/
     ├── main_layout.dart          # Bottom navigation shell (4 tabs), centered FAB, Quick Actions, Add Expense dialog
     ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & backup
     ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
-    ├── trips_screen.dart         # Isolated trips, 3-way split calculator, category breakdown, settle to main
+    ├── trips_screen.dart         # Isolated trips, 3-way split calculator, payer/settled tracking, balances dashboard & breakdown
     └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
 └── widgets/
     └── expense_editor_dialog.dart # Shared dialog for editing live expenses and .xlsx report records

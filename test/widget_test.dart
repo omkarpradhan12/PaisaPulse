@@ -292,6 +292,38 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<void> updateTripWithParticipantRenames(
+    Trip updatedTrip,
+    Map<String, String> renames,
+  ) async {
+    await updateTrip(updatedTrip);
+    if (updatedTrip.id == null || renames.isEmpty) return;
+    for (var i = 0; i < tripExpenses.length; i++) {
+      final exp = tripExpenses[i];
+      if (exp.tripId != updatedTrip.id) continue;
+      final nextPaidBy = renames[exp.paidBy];
+      if (nextPaidBy != null && nextPaidBy != exp.paidBy) {
+        tripExpenses[i] = exp.copyWith(paidBy: nextPaidBy);
+      }
+    }
+  }
+
+  @override
+  Future<int> markAllPendingTripExpensesSettled(int tripId) async {
+    var updatedCount = 0;
+    for (var i = 0; i < tripExpenses.length; i++) {
+      final exp = tripExpenses[i];
+      if (exp.tripId == tripId &&
+          exp.splitMode == TripSplitMode.split &&
+          !exp.isSettled) {
+        tripExpenses[i] = exp.copyWith(isSettled: true);
+        updatedCount++;
+      }
+    }
+    return updatedCount;
+  }
+
+  @override
   Future<void> restoreBackupData({
     required List<ExpenseCategory> categories,
     required List<ExpenseItem> expenses,
@@ -380,14 +412,14 @@ class FakeDatabaseHelper extends DatabaseHelper {
 
     final tripExpSigs = {
       for (final te in this.tripExpenses)
-        '${te.tripId}|${te.categoryId}|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}',
+        '${te.tripId}|${te.categoryId}|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}|${te.paidBy}|${te.isSettled}',
     };
     for (final te in tripExpenses) {
       final mappedTripId = tripIdMap[te.tripId];
       final mappedCatId = catIdMap[te.categoryId];
       if (mappedTripId == null || mappedCatId == null) continue;
       final sig =
-          '$mappedTripId|$mappedCatId|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}';
+          '$mappedTripId|$mappedCatId|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}|${te.paidBy}|${te.isSettled}';
       if (tripExpSigs.add(sig)) {
         await createTripExpense(
           TripExpense(
@@ -397,6 +429,8 @@ class FakeDatabaseHelper extends DatabaseHelper {
             date: te.date,
             note: te.note,
             splitMode: te.splitMode,
+            paidBy: te.paidBy,
+            isSettled: te.isSettled,
           ),
         );
       }
@@ -1297,5 +1331,196 @@ void main() {
     final generalPin = calls.last;
     expect(generalPin.method, 'pinAddTripExpenseShortcut');
     expect(Map<String, dynamic>.from(generalPin.arguments as Map), isEmpty);
+  });
+
+  test('TripBreakdown tracks paidBy, settled vs pending pool, and net settlements accurately', () async {
+    final trip = Trip(
+      id: 1,
+      name: 'Villa Goa',
+      peopleCount: 4,
+      participants: const ['Me', 'Rahul', 'Aman', 'Neha'],
+      startDate: DateTime(2026, 12, 20),
+    );
+    final items = [
+      TripExpense(
+        id: 1,
+        tripId: 1,
+        categoryId: 1,
+        amount: 40000,
+        date: DateTime(2026, 12, 1),
+        note: 'Prebooked Villa',
+        splitMode: TripSplitMode.split,
+        paidBy: 'Rahul',
+        isSettled: true,
+      ),
+      TripExpense(
+        id: 2,
+        tripId: 1,
+        categoryId: 2,
+        amount: 2000,
+        date: DateTime(2026, 12, 20),
+        note: 'Cab',
+        splitMode: TripSplitMode.split,
+        paidBy: 'Me',
+        isSettled: false,
+      ),
+      TripExpense(
+        id: 3,
+        tripId: 1,
+        categoryId: 1,
+        amount: 4000,
+        date: DateTime(2026, 12, 20),
+        note: 'Dinner',
+        splitMode: TripSplitMode.split,
+        paidBy: 'Aman',
+        isSettled: false,
+      ),
+      TripExpense(
+        id: 4,
+        tripId: 1,
+        categoryId: 1,
+        amount: 500,
+        date: DateTime(2026, 12, 20),
+        note: 'My coffee',
+        splitMode: TripSplitMode.personal,
+      ),
+      TripExpense(
+        id: 5,
+        tripId: 1,
+        categoryId: 2,
+        amount: 1000,
+        date: DateTime(2026, 12, 20),
+        note: 'Excluded ticket',
+        splitMode: TripSplitMode.excluded,
+        paidBy: 'Rahul',
+      ),
+    ];
+
+    final breakdown = TripBreakdown.compute(trip, items);
+    expect(breakdown.totalSpent, 47500);
+    expect(breakdown.sharedTotal, 46000);
+    expect(breakdown.settledSharedTotal, 40000);
+    expect(breakdown.pendingSharedTotal, 6000);
+    expect(breakdown.yourShare, 12000); // 46000/4 + 500
+
+    final byName = {
+      for (final s in breakdown.participantSummaries) s.name: s,
+    };
+    expect(byName['Rahul']!.paidSharedSettled, 40000);
+    expect(byName['Rahul']!.paidSharedPending, 0);
+    expect(byName['Rahul']!.netPendingBalance, closeTo(-1500, 0.01));
+    expect(byName['Aman']!.netPendingBalance, closeTo(2500, 0.01));
+    expect(byName['Me']!.paidPersonal, 500);
+    expect(byName['Me']!.netPendingBalance, closeTo(500, 0.01));
+    expect(byName['Neha']!.netPendingBalance, closeTo(-1500, 0.01));
+
+    // Only unsettled Cab (2000) + Dinner (4000) appear in pending transfers
+    final totalTransferred = breakdown.pendingTransfers.fold<double>(
+      0,
+      (sum, t) => sum + t.amount,
+    );
+    expect(totalTransferred, closeTo(3000, 0.01));
+    expect(
+      breakdown.pendingTransfers.any((t) => t.to == 'Aman'),
+      isTrue,
+    );
+
+    // Backup preserves participants, paidBy, and isSettled
+    await fakeDb.createTrip(trip);
+    for (final item in items) {
+      await fakeDb.createTripExpense(item);
+    }
+    final rawBackup = await BackupService.buildBackupJson(includeXlsxFiles: false);
+    final parsed = BackupService.parseAndValidateBackup(rawBackup);
+    expect(parsed.trips.single.participants, ['Me', 'Rahul', 'Aman', 'Neha']);
+    expect(parsed.tripExpenses.firstWhere((e) => e.note == 'Prebooked Villa').paidBy, 'Rahul');
+    expect(parsed.tripExpenses.firstWhere((e) => e.note == 'Prebooked Villa').isSettled, isTrue);
+    expect(parsed.tripExpenses.firstWhere((e) => e.note == 'Cab').isSettled, isFalse);
+  });
+
+  testWidgets('Trip Balances dashboard tracks who paid, toggles settled, and settles all pending',
+      (WidgetTester tester) async {
+    final createdTrip = await fakeDb.createTrip(
+      Trip(
+        name: 'Konkan Villa',
+        peopleCount: 3,
+        participants: const ['Me', 'Rahul', 'Aman'],
+        startDate: DateTime(2026, 12, 15),
+      ),
+    );
+    await fakeDb.createTripExpense(
+      TripExpense(
+        tripId: createdTrip.id!,
+        categoryId: 1,
+        amount: 30000,
+        date: DateTime(2026, 12, 10),
+        note: 'Prebooked Villa',
+        splitMode: TripSplitMode.split,
+        paidBy: 'Rahul',
+        isSettled: true,
+      ),
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Trips'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Konkan Villa'));
+    await tester.pumpAndSettle();
+
+    // Add a pending Split expense paid by Aman
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), '3000');
+    await tester.enterText(fields.at(1), 'Seafood Dinner');
+    await tester.tap(find.text('Aman').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    // Switch to Balances tab and verify totals + transfers
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Who Paid How Much'), findsOneWidget);
+    expect(find.text('₹ 33,000'), findsOneWidget); // Trip Total
+    expect(find.text('₹ 30,000'), findsWidgets); // Settled Split + Rahul paid
+    expect(find.text('₹ 3,000'), findsWidgets); // Pending Pool + Aman paid
+    expect(find.text('Gets ₹ 2,000'), findsOneWidget); // Aman
+    expect(find.text('Owes ₹ 1,000'), findsNWidgets(2)); // Me & Rahul
+
+    // Toggle Seafood Dinner settled directly on Transactions tab
+    await tester.tap(find.text('Transactions (2)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pending'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Splits Settled'), findsOneWidget);
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+    expect(find.text('All split expenses are marked settled.'), findsOneWidget);
+
+    // Toggle back to Pending and verify "Settle All" works
+    await tester.tap(find.text('Transactions (2)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settled').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Settle All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settle All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark All Settled'));
+    await tester.pumpAndSettle();
+    expect(find.text('All split expenses are marked settled.'), findsOneWidget);
   });
 }

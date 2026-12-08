@@ -51,7 +51,7 @@ class ParsedBackup {
 class BackupService {
   static const MethodChannel _backupChannel =
       MethodChannel('com.example.paisa_pulse/backup');
-  static const int currentBackupVersion = 1;
+  static const int currentBackupVersion = 2;
 
   static Future<String> buildBackupJson({bool includeXlsxFiles = true}) async {
     final db = DatabaseHelper.instance;

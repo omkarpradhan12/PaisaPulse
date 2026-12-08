@@ -28,7 +28,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -94,6 +94,29 @@ CREATE TABLE expenses (
     if (oldVersion < 3) {
       await _createTripTables(db);
     }
+    if (oldVersion < 4) {
+      await _upgradeToV4(db);
+    }
+  }
+
+  Future<void> _upgradeToV4(Database db) async {
+    final tripCols = await db.rawQuery('PRAGMA table_info(trips)');
+    if (!tripCols.any((c) => c['name'] == 'participants')) {
+      await db.execute('ALTER TABLE trips ADD COLUMN participants TEXT');
+    }
+
+    final tripExpenseCols =
+        await db.rawQuery('PRAGMA table_info(trip_expenses)');
+    if (!tripExpenseCols.any((c) => c['name'] == 'paidBy')) {
+      await db.execute(
+        "ALTER TABLE trip_expenses ADD COLUMN paidBy TEXT NOT NULL DEFAULT 'Me'",
+      );
+    }
+    if (!tripExpenseCols.any((c) => c['name'] == 'isSettled')) {
+      await db.execute(
+        'ALTER TABLE trip_expenses ADD COLUMN isSettled INTEGER NOT NULL DEFAULT 0',
+      );
+    }
   }
 
   Future<void> _createTripTables(Database db) async {
@@ -102,6 +125,7 @@ CREATE TABLE IF NOT EXISTS trips (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   peopleCount INTEGER NOT NULL DEFAULT 1,
+  participants TEXT,
   startDate TEXT NOT NULL,
   endDate TEXT,
   isSettled INTEGER NOT NULL DEFAULT 0,
@@ -119,6 +143,8 @@ CREATE TABLE IF NOT EXISTS trip_expenses (
   date TEXT NOT NULL,
   note TEXT NOT NULL,
   splitMode TEXT NOT NULL DEFAULT 'split',
+  paidBy TEXT NOT NULL DEFAULT 'Me',
+  isSettled INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (tripId) REFERENCES trips (id) ON DELETE CASCADE,
   FOREIGN KEY (categoryId) REFERENCES categories (id)
 )
@@ -492,6 +518,50 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     );
   }
 
+  Future<void> updateTripWithParticipantRenames(
+    Trip updatedTrip,
+    Map<String, String> renames,
+  ) async {
+    final db = await instance.database;
+    await db.transaction((txn) async {
+      await txn.update(
+        'trips',
+        updatedTrip.toMap(),
+        where: 'id = ?',
+        whereArgs: [updatedTrip.id],
+      );
+      if (updatedTrip.id != null && renames.isNotEmpty) {
+        final rows = await txn.query(
+          'trip_expenses',
+          where: 'tripId = ?',
+          whereArgs: [updatedTrip.id],
+        );
+        for (final row in rows) {
+          final currentPaidBy = (row['paidBy'] as String?)?.trim() ?? '';
+          final nextPaidBy = renames[currentPaidBy];
+          if (nextPaidBy != null && nextPaidBy != currentPaidBy) {
+            await txn.update(
+              'trip_expenses',
+              {'paidBy': nextPaidBy},
+              where: 'id = ?',
+              whereArgs: [row['id']],
+            );
+          }
+        }
+      }
+    });
+  }
+
+  Future<int> markAllPendingTripExpensesSettled(int tripId) async {
+    final db = await instance.database;
+    return await db.update(
+      'trip_expenses',
+      {'isSettled': 1},
+      where: 'tripId = ? AND splitMode = ? AND isSettled = 0',
+      whereArgs: [tripId, TripSplitMode.split.name],
+    );
+  }
+
   Future<ExpenseCategory> ensureTripCategory() async {
     final categories = await readAllCategories();
     for (final cat in categories) {
@@ -701,14 +771,14 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
           (await txn.query('trip_expenses')).map(TripExpense.fromMap).toList();
       final tripExpSigs = <String>{
         for (final te in existingTripExpenses)
-          '${te.tripId}|${te.categoryId}|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}',
+          '${te.tripId}|${te.categoryId}|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}|${te.paidBy}|${te.isSettled}',
       };
       for (final te in tripExpenses) {
         final mappedTripId = tripIdMap[te.tripId];
         final mappedCatId = categoryIdMap[te.categoryId];
         if (mappedTripId == null || mappedCatId == null) continue;
         final sig =
-            '$mappedTripId|$mappedCatId|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}';
+            '$mappedTripId|$mappedCatId|${te.amount}|${te.date.toIso8601String()}|${te.note}|${te.splitMode.name}|${te.paidBy}|${te.isSettled}';
         if (tripExpSigs.add(sig)) {
           await txn.insert(
             'trip_expenses',
@@ -719,6 +789,8 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
               date: te.date,
               note: te.note,
               splitMode: te.splitMode,
+              paidBy: te.paidBy,
+              isSettled: te.isSettled,
             ).toMap()
               ..remove('id'),
           );
