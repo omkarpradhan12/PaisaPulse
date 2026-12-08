@@ -7,7 +7,9 @@ import '../models.dart';
 import '../services/shortcut_service.dart';
 import '../theme.dart';
 
-enum _TripDetailTab { transactions, breakdown }
+enum _TripDetailTab { transactions, balances, breakdown }
+
+const Color _tripPendingColor = Color(0xFFF59E0B);
 
 enum _TripChartMode { pie, bar }
 
@@ -75,7 +77,11 @@ class _TripsScreenState extends State<TripsScreen> {
           if (existing == null) {
             await _dbHelper.createTrip(trip);
           } else {
-            await _dbHelper.updateTrip(trip);
+            final renames = _computeParticipantRenames(
+              existing.participants,
+              trip.participants,
+            );
+            await _dbHelper.updateTripWithParticipantRenames(trip, renames);
           }
           await _loadTrips();
         },
@@ -277,6 +283,28 @@ class _TripsScreenState extends State<TripsScreen> {
                                             ),
                                           ),
                                         ),
+                                      ] else if (summary.pendingSharedTotal > 0) ...[
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _tripPendingColor
+                                                .withValues(alpha: 0.16),
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Text(
+                                            'Pending ${_formatTripCurrency(summary.pendingSharedTotal)}',
+                                            style: const TextStyle(
+                                              color: _tripPendingColor,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
                                       ],
                                     ],
                                   ),
@@ -407,6 +435,23 @@ class _TripsScreenState extends State<TripsScreen> {
   }
 }
 
+Map<String, String> _computeParticipantRenames(
+  List<String> previous,
+  List<String> next,
+) {
+  final renames = <String, String>{};
+  final nextLower = next.map((e) => e.trim().toLowerCase()).toSet();
+  final limit = previous.length < next.length ? previous.length : next.length;
+  for (var i = 0; i < limit; i++) {
+    final oldName = previous[i];
+    final newName = next[i];
+    if (oldName != newName && !nextLower.contains(oldName.toLowerCase())) {
+      renames[oldName] = newName;
+    }
+  }
+  return renames;
+}
+
 class TripDetailScreen extends StatefulWidget {
   final Trip initialTrip;
   final VoidCallback? onMainExpensesChanged;
@@ -486,12 +531,39 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 
   Future<void> _editTrip() async {
+    final previous = _trip;
     await showDialog(
       context: context,
       builder: (context) => TripFormDialog(
-        existing: _trip,
+        existing: previous,
         onSaved: (updated) async {
-          await _dbHelper.updateTrip(updated);
+          final renames = _computeParticipantRenames(
+            previous.participants,
+            updated.participants,
+          );
+          await _dbHelper.updateTripWithParticipantRenames(updated, renames);
+          await _loadData();
+        },
+      ),
+    );
+  }
+
+  Future<void> _manageParticipants() async {
+    final previous = _trip;
+    await showDialog(
+      context: context,
+      builder: (context) => _TripMembersDialog(
+        participants: previous.participants,
+        onSaved: (nextParticipants) async {
+          final updated = previous.copyWith(
+            peopleCount: nextParticipants.length,
+            participants: nextParticipants,
+          );
+          final renames = _computeParticipantRenames(
+            previous.participants,
+            updated.participants,
+          );
+          await _dbHelper.updateTripWithParticipantRenames(updated, renames);
           await _loadData();
         },
       ),
@@ -509,6 +581,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         child: _TripExpenseDialog(
           tripId: _trip.id!,
           categories: cats,
+          participants: _trip.participants,
+          selfName: _trip.selfName,
           existing: existing,
           defaultDate: _trip.startDate,
           onSaved: (item) async {
@@ -527,8 +601,49 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   Future<void> _cycleSplitMode(TripExpense item) async {
     const order = TripSplitMode.values;
     final nextMode = order[(order.indexOf(item.splitMode) + 1) % order.length];
-    final updated = item.copyWith(splitMode: nextMode);
+    final updated = item.copyWith(
+      splitMode: nextMode,
+      paidBy: nextMode == TripSplitMode.personal ? _trip.selfName : item.paidBy,
+      isSettled: nextMode == TripSplitMode.split ? item.isSettled : false,
+    );
     await _dbHelper.updateTripExpense(updated);
+    await _loadData();
+  }
+
+  Future<void> _toggleSettled(TripExpense item) async {
+    if (item.splitMode != TripSplitMode.split) return;
+    final updated = item.copyWith(isSettled: !item.isSettled);
+    await _dbHelper.updateTripExpense(updated);
+    await _loadData();
+  }
+
+  Future<void> _markAllPendingSettled() async {
+    if (_trip.id == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppTheme.getCardColor(context),
+        title: const Text('Mark All Pending Settled'),
+        content: const Text(
+          'Mark every unsettled split expense in this trip as settled? The amounts will remain in your trip total.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: AppTheme.getTextMuted(context)),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Mark All Settled'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _dbHelper.markAllPendingTripExpensesSettled(_trip.id!);
     await _loadData();
   }
 
@@ -618,6 +733,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             const SizedBox(height: 14),
             if (_activeTab == _TripDetailTab.transactions)
               _buildTransactionsSection()
+            else if (_activeTab == _TripDetailTab.balances)
+              _buildBalancesSection(breakdown)
             else
               _buildBreakdownSection(breakdown),
           ],
@@ -685,13 +802,17 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                           ? () => _updatePeopleCount(-1)
                           : null,
                     ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Text(
-                        '${_trip.peopleCount} ${_trip.peopleCount == 1 ? 'person' : 'people'}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 12,
+                    InkWell(
+                      onTap: _manageParticipants,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '${_trip.peopleCount} ${_trip.peopleCount == 1 ? 'person' : 'people'}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                     ),
@@ -721,6 +842,16 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 'Split: ${_formatTripCurrency(breakdown.sharedTotal)} ÷ ${_trip.peopleCount}',
                 AppTheme.primaryBlue,
               ),
+              if (breakdown.pendingSharedTotal > 0)
+                _buildChip(
+                  'Pending: ${_formatTripCurrency(breakdown.pendingSharedTotal)}',
+                  _tripPendingColor,
+                )
+              else if (breakdown.sharedTotal > 0)
+                _buildChip(
+                  'Splits Settled',
+                  AppTheme.primaryGreen,
+                ),
               if (breakdown.personalTotal > 0)
                 _buildChip(
                   'Personal: ${_formatTripCurrency(breakdown.personalTotal)}',
@@ -788,6 +919,12 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 setState(() => _activeTab = _TripDetailTab.transactions),
           ),
           _buildSegmentItem(
+            label: 'Balances',
+            icon: Icons.swap_horiz_rounded,
+            selected: _activeTab == _TripDetailTab.balances,
+            onTap: () => setState(() => _activeTab = _TripDetailTab.balances),
+          ),
+          _buildSegmentItem(
             label: 'Breakdown',
             icon: Icons.pie_chart_outline_rounded,
             selected: _activeTab == _TripDetailTab.breakdown,
@@ -809,7 +946,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(9),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 9),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
             color: selected
                 ? AppTheme.primaryGreen.withValues(alpha: 0.16)
@@ -821,20 +958,25 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             children: [
               Icon(
                 icon,
-                size: 16,
+                size: 15,
                 color: selected
                     ? AppTheme.primaryGreen
                     : AppTheme.getTextMuted(context),
               ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                  color: selected
-                      ? AppTheme.primaryGreen
-                      : AppTheme.getTextMuted(context),
+              const SizedBox(width: 4),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      color: selected
+                          ? AppTheme.primaryGreen
+                          : AppTheme.getTextMuted(context),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -877,7 +1019,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(
-            'Tap a card to edit, or tap the split tag to switch mode.',
+            'Tap card to edit, tap split tag to switch mode, or tap Pending/Settled.',
             style: TextStyle(
               color: AppTheme.getTextMuted(context),
               fontSize: 11,
@@ -896,6 +1038,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             TripSplitMode.personal => '100% Mine',
             TripSplitMode.excluded => 'Excluded',
           };
+          final dateStr = DateFormat('dd MMM yyyy').format(item.date);
+          final metaLabel = item.splitMode == TripSplitMode.personal
+              ? '$dateStr · ${_trip.selfName}'
+              : '$dateStr · Paid by ${item.paidBy}';
 
           return InkWell(
             onTap: () => _addOrEditTripExpense(existing: item),
@@ -959,11 +1105,12 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                             ],
                             const SizedBox(height: 2),
                             Text(
-                              DateFormat('dd MMM yyyy').format(item.date),
+                              metaLabel,
                               style: TextStyle(
                                 color: AppTheme.getTextMuted(context),
                                 fontSize: 11,
                               ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),
@@ -990,27 +1137,62 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                             ),
                           ),
                           const SizedBox(height: 5),
-                          InkWell(
-                            onTap: () => _cycleSplitMode(item),
-                            borderRadius: BorderRadius.circular(12),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: modeColor.withValues(alpha: 0.16),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InkWell(
+                                onTap: () => _cycleSplitMode(item),
                                 borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                shortLabel,
-                                style: TextStyle(
-                                  color: modeColor,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: modeColor.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    shortLabel,
+                                    style: TextStyle(
+                                      color: modeColor,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
+                              if (item.splitMode == TripSplitMode.split) ...[
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  onTap: () => _toggleSettled(item),
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: (item.isSettled
+                                              ? AppTheme.primaryGreen
+                                              : _tripPendingColor)
+                                          .withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Text(
+                                      item.isSettled ? 'Settled' : 'Pending',
+                                      style: TextStyle(
+                                        color: item.isSettled
+                                            ? AppTheme.primaryGreen
+                                            : _tripPendingColor,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ],
                       ),
@@ -1032,6 +1214,485 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           );
         }),
       ],
+    );
+  }
+
+  Widget _buildBalancesSection(TripBreakdown breakdown) {
+    final maxPaid = breakdown.participantSummaries.fold<double>(
+      0,
+      (prev, s) => s.totalPaidAll > prev ? s.totalPaidAll : prev,
+    );
+    String countLabel(int count) => '$count ${count == 1 ? 'item' : 'items'}';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppTheme.getCardColor(context),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppTheme.getBorderColor(context)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Running Totals & Pending',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                  TextButton.icon(
+                    onPressed: _manageParticipants,
+                    icon: const Icon(Icons.group_outlined, size: 16),
+                    label: const Text('Members', style: TextStyle(fontSize: 12)),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildBalanceStatTile(
+                      label: 'Trip Total',
+                      value: _formatTripCurrency(breakdown.totalSpent),
+                      subtitle: countLabel(breakdown.transactionCount),
+                      color: AppTheme.getTextMain(context),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildBalanceStatTile(
+                      label: 'Settled Split',
+                      value: _formatTripCurrency(breakdown.settledSharedTotal),
+                      subtitle: countLabel(breakdown.settledSplitCount),
+                      color: AppTheme.primaryGreen,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildBalanceStatTile(
+                      label: 'Pending Pool',
+                      value: _formatTripCurrency(breakdown.pendingSharedTotal),
+                      subtitle: countLabel(breakdown.pendingSplitCount),
+                      color: _tripPendingColor,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppTheme.getCardColor(context),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppTheme.getBorderColor(context)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Who Paid How Much',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Includes settled & pending payments; net status is for pending splits.',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(context),
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ...breakdown.participantSummaries.map((member) {
+                final progress =
+                    maxPaid > 0 ? (member.totalPaidAll / maxPaid).clamp(0.0, 1.0) : 0.0;
+                final String netText;
+                final Color netColor;
+                if (breakdown.pendingSharedTotal <= 0) {
+                  netText = 'Settled up';
+                  netColor = AppTheme.primaryGreen;
+                } else if (member.netPendingBalance > 0.005) {
+                  netText =
+                      'Gets ${_formatTripCurrency(member.netPendingBalance)}';
+                  netColor = AppTheme.primaryGreen;
+                } else if (member.netPendingBalance < -0.005) {
+                  netText =
+                      'Owes ${_formatTripCurrency(-member.netPendingBalance)}';
+                  netColor = _tripPendingColor;
+                } else {
+                  netText = 'Settled up';
+                  netColor = AppTheme.getTextMuted(context);
+                }
+
+                final parts = <String>[];
+                if (member.paidSharedPending > 0) {
+                  parts.add(
+                    'Pending: ${_formatTripCurrency(member.paidSharedPending)}',
+                  );
+                }
+                if (member.paidSharedSettled > 0) {
+                  parts.add(
+                    'Settled: ${_formatTripCurrency(member.paidSharedSettled)}',
+                  );
+                }
+                if (member.paidPersonal > 0) {
+                  parts.add(
+                    'Personal: ${_formatTripCurrency(member.paidPersonal)}',
+                  );
+                }
+                final subText =
+                    parts.isEmpty ? 'No payments yet' : parts.join(' · ');
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.getBgColor(context),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.getBorderColor(context)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 15,
+                            backgroundColor:
+                                AppTheme.primaryBlue.withValues(alpha: 0.16),
+                            child: Text(
+                              member.name[0].toUpperCase(),
+                              style: const TextStyle(
+                                color: AppTheme.primaryBlue,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        member.name,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (member.isSelf) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.primaryGreen
+                                              .withValues(alpha: 0.15),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: const Text(
+                                          'You',
+                                          style: TextStyle(
+                                            color: AppTheme.primaryGreen,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  subText,
+                                  style: TextStyle(
+                                    color: AppTheme.getTextMuted(context),
+                                    fontSize: 11,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                _formatTripCurrency(member.totalPaidAll),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: netColor.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  netText,
+                                  style: TextStyle(
+                                    color: netColor,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      if (maxPaid > 0) ...[
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 5,
+                            backgroundColor: AppTheme.getCardColor(context),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              member.isSelf
+                                  ? AppTheme.primaryGreen
+                                  : AppTheme.primaryBlue,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              }),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppTheme.getCardColor(context),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppTheme.getBorderColor(context)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Pending Settlements',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                  if (breakdown.pendingSplitCount > 0)
+                    TextButton.icon(
+                      onPressed: _markAllPendingSettled,
+                      icon: const Icon(
+                        Icons.done_all_rounded,
+                        size: 16,
+                        color: AppTheme.primaryGreen,
+                      ),
+                      label: const Text(
+                        'Settle All',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.primaryGreen,
+                        ),
+                      ),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Calculated only from unsettled Split expenses.',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(context),
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (breakdown.pendingSharedTotal <= 0)
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline_rounded,
+                      color: AppTheme.primaryGreen,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        breakdown.sharedTotal > 0
+                            ? 'All split expenses are marked settled.'
+                            : 'No pending split expenses yet.',
+                        style: TextStyle(
+                          color: AppTheme.getTextMuted(context),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else if (breakdown.pendingTransfers.isEmpty)
+                Text(
+                  'Everyone has paid their exact share.',
+                  style: TextStyle(
+                    color: AppTheme.getTextMuted(context),
+                    fontSize: 13,
+                  ),
+                )
+              else
+                ...breakdown.pendingTransfers.map(
+                  (t) => Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.getBgColor(context),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppTheme.getBorderColor(context),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  t.from,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 6),
+                                child: Icon(
+                                  Icons.arrow_forward_rounded,
+                                  size: 15,
+                                  color: AppTheme.getTextMuted(context),
+                                ),
+                              ),
+                              Flexible(
+                                child: Text(
+                                  t.to,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                    color: AppTheme.primaryGreen,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _formatTripCurrency(t.amount),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: _tripPendingColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBalanceStatTile({
+    required String label,
+    required String value,
+    required String subtitle,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.getBgColor(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: AppTheme.getTextMuted(context),
+              fontSize: 10,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            subtitle,
+            style: TextStyle(
+              color: AppTheme.getTextMuted(context),
+              fontSize: 10,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1343,6 +2004,7 @@ class TripFormDialog extends StatefulWidget {
 class _TripFormDialogState extends State<TripFormDialog> {
   late final TextEditingController _nameController;
   late final TextEditingController _peopleController;
+  late List<String> _participants;
   late DateTime _startDate;
   DateTime? _endDate;
   String? _error;
@@ -1351,9 +2013,14 @@ class _TripFormDialogState extends State<TripFormDialog> {
   @override
   void initState() {
     super.initState();
+    final initialCount = widget.existing?.peopleCount ?? 2;
     _nameController = TextEditingController(text: widget.existing?.name ?? '');
     _peopleController = TextEditingController(
-      text: (widget.existing?.peopleCount ?? 2).toString(),
+      text: initialCount.toString(),
+    );
+    _participants = List<String>.from(
+      widget.existing?.participants ??
+          Trip.normalizeParticipants(null, initialCount),
     );
     _startDate = widget.existing?.startDate ?? DateTime.now();
     _endDate = widget.existing?.endDate;
@@ -1364,6 +2031,71 @@ class _TripFormDialogState extends State<TripFormDialog> {
     _nameController.dispose();
     _peopleController.dispose();
     super.dispose();
+  }
+
+  void _syncParticipantsForCount(int count) {
+    setState(() {
+      _participants = List<String>.from(
+        Trip.normalizeParticipants(_participants, count),
+      );
+    });
+  }
+
+  Future<void> _renameMemberAt(int index) async {
+    final controller = TextEditingController(text: _participants[index]);
+    String? renameError;
+    final renamed = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: AppTheme.getCardColor(ctx),
+          title: Text(index == 0 ? 'Rename Yourself' : 'Rename Member'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Member Name',
+              errorText: renameError,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: AppTheme.getTextMuted(ctx)),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final val = controller.text.trim();
+                if (val.isEmpty) {
+                  setDialogState(() => renameError = 'Enter a name');
+                  return;
+                }
+                final duplicate = _participants.asMap().entries.any(
+                  (e) =>
+                      e.key != index &&
+                      e.value.trim().toLowerCase() == val.toLowerCase(),
+                );
+                if (duplicate) {
+                  setDialogState(() => renameError = 'Name already exists');
+                  return;
+                }
+                Navigator.pop(ctx, val);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (renamed != null && mounted) {
+      setState(() {
+        _participants[index] = renamed;
+      });
+    }
   }
 
   Future<void> _save() async {
@@ -1388,6 +2120,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
       id: widget.existing?.id,
       name: name,
       peopleCount: people,
+      participants: Trip.normalizeParticipants(_participants, people),
       startDate: _startDate,
       endDate: _endDate,
       isSettled: widget.existing?.isSettled ?? false,
@@ -1407,6 +2140,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             TextField(
               controller: _nameController,
@@ -1420,6 +2154,12 @@ class _TripFormDialogState extends State<TripFormDialog> {
             TextField(
               controller: _peopleController,
               keyboardType: TextInputType.number,
+              onChanged: (raw) {
+                final parsed = int.tryParse(raw.trim());
+                if (parsed != null && parsed >= 1 && parsed <= 50) {
+                  _syncParticipantsForCount(parsed);
+                }
+              },
               decoration: const InputDecoration(
                 labelText: 'Number of People',
                 hintText: 'e.g. 4',
@@ -1442,6 +2182,35 @@ class _TripFormDialogState extends State<TripFormDialog> {
                 decoration: const InputDecoration(labelText: 'Start Date'),
                 child: Text(DateFormat('dd MMM yyyy').format(_startDate)),
               ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Members (tap to rename)',
+              style: TextStyle(
+                color: AppTheme.getTextMuted(context),
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _participants.asMap().entries.map((entry) {
+                return ActionChip(
+                  label: Text(
+                    entry.value,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  avatar: Icon(
+                    entry.key == 0 ? Icons.person : Icons.edit_outlined,
+                    size: 14,
+                    color: AppTheme.primaryGreen,
+                  ),
+                  backgroundColor: AppTheme.getBgColor(context),
+                  side: BorderSide(color: AppTheme.getBorderColor(context)),
+                  onPressed: () => _renameMemberAt(entry.key),
+                );
+              }).toList(),
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),
@@ -1470,9 +2239,160 @@ class _TripFormDialogState extends State<TripFormDialog> {
   }
 }
 
+class _TripMembersDialog extends StatefulWidget {
+  final List<String> participants;
+  final Future<void> Function(List<String> updated) onSaved;
+
+  const _TripMembersDialog({
+    required this.participants,
+    required this.onSaved,
+  });
+
+  @override
+  State<_TripMembersDialog> createState() => _TripMembersDialogState();
+}
+
+class _TripMembersDialogState extends State<_TripMembersDialog> {
+  late final List<TextEditingController> _controllers;
+  String? _error;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = widget.participants
+        .map((name) => TextEditingController(text: name))
+        .toList();
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _addMember() {
+    final existingLower =
+        _controllers.map((c) => c.text.trim().toLowerCase()).toSet();
+    var idx = _controllers.length + 1;
+    var candidate = 'Person $idx';
+    while (existingLower.contains(candidate.toLowerCase())) {
+      idx++;
+      candidate = 'Person $idx';
+    }
+    setState(() {
+      _controllers.add(TextEditingController(text: candidate));
+    });
+  }
+
+  void _removeMember(int index) {
+    if (_controllers.length <= 1 || index == 0) return;
+    setState(() {
+      final removed = _controllers.removeAt(index);
+      removed.dispose();
+    });
+  }
+
+  Future<void> _save() async {
+    if (_isSaving) return;
+    final names = _controllers.map((c) => c.text.trim()).toList();
+    if (names.any((n) => n.isEmpty)) {
+      setState(() => _error = 'Member names cannot be empty');
+      return;
+    }
+    final seen = <String>{};
+    for (final n in names) {
+      if (!seen.add(n.toLowerCase())) {
+        setState(() => _error = 'Duplicate name: $n');
+        return;
+      }
+    }
+    setState(() {
+      _error = null;
+      _isSaving = true;
+    });
+    await widget.onSaved(names);
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: const Text('Trip Members'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ..._controllers.asMap().entries.map((entry) {
+              final idx = entry.key;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: entry.value,
+                        decoration: InputDecoration(
+                          labelText: idx == 0 ? 'You (Member 1)' : 'Member ${idx + 1}',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    if (idx > 0 && _controllers.length > 1)
+                      IconButton(
+                        icon: const Icon(
+                          Icons.remove_circle_outline,
+                          color: AppTheme.primaryRed,
+                          size: 20,
+                        ),
+                        tooltip: 'Remove member',
+                        onPressed: () => _removeMember(idx),
+                      ),
+                  ],
+                ),
+              );
+            }),
+            TextButton.icon(
+              onPressed: _addMember,
+              icon: const Icon(Icons.person_add_alt_1, size: 18),
+              label: const Text('Add Member'),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _error!,
+                style: const TextStyle(color: AppTheme.primaryRed, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _save,
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
 class _TripExpenseDialog extends StatefulWidget {
   final int tripId;
   final List<ExpenseCategory> categories;
+  final List<String> participants;
+  final String selfName;
   final TripExpense? existing;
   final DateTime defaultDate;
   final Future<void> Function(TripExpense item) onSaved;
@@ -1480,6 +2400,8 @@ class _TripExpenseDialog extends StatefulWidget {
   const _TripExpenseDialog({
     required this.tripId,
     required this.categories,
+    required this.participants,
+    required this.selfName,
     required this.defaultDate,
     required this.onSaved,
     this.existing,
@@ -1495,6 +2417,8 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
   late int? _selectedCategoryId;
   late DateTime _selectedDate;
   late TripSplitMode _splitMode;
+  late String _paidBy;
+  late bool _isSettled;
   String? _amountError;
   bool _isSaving = false;
 
@@ -1516,6 +2440,10 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
         : (widget.categories.isNotEmpty ? widget.categories.first.id : null);
     _selectedDate = existing?.date ?? widget.defaultDate;
     _splitMode = existing?.splitMode ?? TripSplitMode.split;
+    _paidBy = _splitMode == TripSplitMode.personal
+        ? widget.selfName
+        : (existing?.paidBy ?? widget.selfName);
+    _isSettled = existing?.isSettled ?? false;
   }
 
   @override
@@ -1547,6 +2475,8 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
       date: _selectedDate,
       note: _noteController.text.trim(),
       splitMode: _splitMode,
+      paidBy: _splitMode == TripSplitMode.personal ? widget.selfName : _paidBy,
+      isSettled: _splitMode == TripSplitMode.split ? _isSettled : false,
     );
 
     await widget.onSaved(item);
@@ -1556,15 +2486,17 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
   @override
   Widget build(BuildContext context) {
     final validCats = widget.categories.where((c) => c.id != null).toList();
-    return SingleChildScrollView(
+    final maxDialogHeight =
+        (MediaQuery.of(context).size.height -
+                MediaQuery.of(context).viewInsets.bottom -
+                32)
+            .clamp(240.0, 720.0);
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxDialogHeight),
       child: Container(
         color: AppTheme.getCardColor(context),
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
-          top: 20,
-          left: 20,
-          right: 20,
-        ),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1583,143 +2515,323 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
                 ),
                 IconButton(
                   icon: Icon(Icons.close, color: AppTheme.getTextMuted(context)),
+                  visualDensity: VisualDensity.compact,
                   onPressed: () => Navigator.pop(context),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _amountController,
-              autofocus: widget.existing == null,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.primaryGreen,
-              ),
-              decoration: InputDecoration(
-                hintText: '0.00',
-                prefixText: '₹ ',
-                prefixStyle: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.primaryGreen,
-                ),
-                errorText: _amountError,
-              ),
-            ),
-            const SizedBox(height: 14),
-            DropdownButtonFormField<int>(
-              initialValue: validCats.any((c) => c.id == _selectedCategoryId)
-                  ? _selectedCategoryId
-                  : null,
-              decoration: const InputDecoration(labelText: 'Category'),
-              dropdownColor: AppTheme.getCardColor(context),
-              items: validCats
-                  .map(
-                    (c) => DropdownMenuItem<int>(
-                      value: c.id,
-                      child: Row(
-                        children: [
-                          Icon(c.icon, color: c.color, size: 18),
-                          const SizedBox(width: 8),
-                          Text(c.name, overflow: TextOverflow.ellipsis),
-                        ],
+            const SizedBox(height: 8),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: _amountController,
+                      autofocus: widget.existing == null,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.primaryGreen,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: '0.00',
+                        prefixText: '₹ ',
+                        prefixStyle: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.primaryGreen,
+                        ),
+                        errorText: _amountError,
                       ),
                     ),
-                  )
-                  .toList(),
-              onChanged: (val) {
-                if (val != null) setState(() => _selectedCategoryId = val);
-              },
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _noteController,
-              decoration: const InputDecoration(labelText: 'Note (Optional)'),
-            ),
-            const SizedBox(height: 12),
-            InkWell(
-              onTap: () async {
-                final picked = await showDatePicker(
-                  context: context,
-                  initialDate: _selectedDate,
-                  firstDate: DateTime(2000),
-                  lastDate: DateTime(2100),
-                );
-                if (picked != null) {
-                  setState(() => _selectedDate = picked);
-                }
-              },
-              child: InputDecorator(
-                decoration: const InputDecoration(labelText: 'Date'),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(DateFormat('dd MMM yyyy').format(_selectedDate)),
-                    Icon(
-                      Icons.calendar_today,
-                      size: 16,
-                      color: AppTheme.getTextMuted(context),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      initialValue:
+                          validCats.any((c) => c.id == _selectedCategoryId)
+                              ? _selectedCategoryId
+                              : null,
+                      decoration: const InputDecoration(labelText: 'Category'),
+                      dropdownColor: AppTheme.getCardColor(context),
+                      items: validCats
+                          .map(
+                            (c) => DropdownMenuItem<int>(
+                              value: c.id,
+                              child: Row(
+                                children: [
+                                  Icon(c.icon, color: c.color, size: 18),
+                                  const SizedBox(width: 8),
+                                  Text(c.name, overflow: TextOverflow.ellipsis),
+                                ],
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setState(() => _selectedCategoryId = val);
+                        }
+                      },
                     ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _noteController,
+                      decoration:
+                          const InputDecoration(labelText: 'Note (Optional)'),
+                    ),
+                    const SizedBox(height: 10),
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _selectedDate,
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2100),
+                        );
+                        if (picked != null) {
+                          setState(() => _selectedDate = picked);
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(labelText: 'Date'),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              DateFormat('dd MMM yyyy').format(_selectedDate),
+                            ),
+                            Icon(
+                              Icons.calendar_today,
+                              size: 16,
+                              color: AppTheme.getTextMuted(context),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Split Mode',
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: AppTheme.getBgColor(context),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppTheme.getBorderColor(context),
+                        ),
+                      ),
+                      child: Row(
+                        children: TripSplitMode.values.map((mode) {
+                          final selected = _splitMode == mode;
+                          return Expanded(
+                            child: InkWell(
+                              onTap: () => setState(() {
+                                _splitMode = mode;
+                                if (mode == TripSplitMode.personal) {
+                                  _paidBy = widget.selfName;
+                                }
+                              }),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                  horizontal: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? AppTheme.primaryGreen
+                                          .withValues(alpha: 0.18)
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  mode.label,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.normal,
+                                    color: selected
+                                        ? AppTheme.primaryGreen
+                                        : AppTheme.getTextMuted(context),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_splitMode == TripSplitMode.personal)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.getBgColor(context),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppTheme.getBorderColor(context),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.person_outline,
+                              size: 16,
+                              color: AppTheme.primaryGreen,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Personal expense assigned to ${widget.selfName}',
+                                style: TextStyle(
+                                  color: AppTheme.getTextMuted(context),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else ...[
+                      Text(
+                        'Paid by',
+                        style: TextStyle(
+                          color: AppTheme.getTextMuted(context),
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Builder(
+                        builder: (context) {
+                          final payers = <String>[
+                            ...widget.participants,
+                            if (!widget.participants.any(
+                              (p) => p.toLowerCase() == _paidBy.toLowerCase(),
+                            ))
+                              _paidBy,
+                          ];
+                          return Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: payers.map((member) {
+                              final isSelected =
+                                  member.toLowerCase() == _paidBy.toLowerCase();
+                              return InkWell(
+                                onTap: () => setState(() => _paidBy = member),
+                                borderRadius: BorderRadius.circular(20),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isSelected
+                                        ? AppTheme.primaryBlue
+                                            .withValues(alpha: 0.18)
+                                        : AppTheme.getBgColor(context),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? AppTheme.primaryBlue
+                                          : AppTheme.getBorderColor(context),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    member,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                      color: isSelected
+                                          ? AppTheme.primaryBlue
+                                          : AppTheme.getTextMain(context),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          );
+                        },
+                      ),
+                      if (_splitMode == TripSplitMode.split) ...[
+                        const SizedBox(height: 10),
+                        InkWell(
+                          onTap: () =>
+                              setState(() => _isSettled = !_isSettled),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.getBgColor(context),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: _isSettled
+                                    ? AppTheme.primaryGreen
+                                        .withValues(alpha: 0.6)
+                                    : AppTheme.getBorderColor(context),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Already settled',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Keep in trip total, exclude from pending balances',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: AppTheme.getTextMuted(context),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Switch(
+                                  value: _isSettled,
+                                  activeThumbColor: AppTheme.primaryGreen,
+                                  onChanged: (val) =>
+                                      setState(() => _isSettled = val),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 14),
-            Text(
-              'Split Mode',
-              style: TextStyle(
-                color: AppTheme.getTextMuted(context),
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: AppTheme.getBgColor(context),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.getBorderColor(context)),
-              ),
-              child: Row(
-                children: TripSplitMode.values.map((mode) {
-                  final selected = _splitMode == mode;
-                  return Expanded(
-                    child: InkWell(
-                      onTap: () => setState(() => _splitMode = mode),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: 8,
-                          horizontal: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? AppTheme.primaryGreen.withValues(alpha: 0.18)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          mode.label,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.normal,
-                            color: selected
-                                ? AppTheme.primaryGreen
-                                : AppTheme.getTextMuted(context),
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
