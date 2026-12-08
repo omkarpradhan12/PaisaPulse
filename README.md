@@ -1,6 +1,6 @@
 # PaisaPulse
 
-A personal rupee (`₹`) expense tracker built with Flutter and local SQLite storage (`sqflite`), featuring interactive spending analytics, customizable categories with an HSV color picker, light/dark themes, launcher quick actions, and automated monthly Excel (`.xlsx`) archiving.
+A personal rupee (`₹`) expense tracker built with Flutter and local SQLite storage (`sqflite`), featuring interactive spending analytics, monthly category budgets, trip tracking with 1-tap split calculation, customizable categories with an HSV color picker, light/dark themes, launcher & trip quick shortcuts, automated monthly Excel (`.xlsx`) archiving, and full JSON data backup & restore.
 
 ## Screenshots
 
@@ -13,13 +13,18 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 | :---: | :---: | :---: |
 | <img src="ss/dashboard_trend.png" width="260" alt="Daily Spend Trend Chart" /> | <img src="ss/export_dialog.png" width="260" alt="Export Expenses Dialog" /> | <img src="ss/report_editor.png" width="260" alt="Loaded Report Editor" /> |
 
-### Expenses & Quick Entry
-| Expenses List & Filters | Add Expense Dialog |
-| :---: | :---: |
-| <img src="ss/expenses_list.png" width="260" alt="Expenses List" /> | <img src="ss/add_expense.png" width="260" alt="Add Expense Dialog" /> |
+### Trips & Split Calculator
+| Trips List & Shortcuts | Trip Details & Split Tags | Trip Analytics Breakdown |
+| :---: | :---: | :---: |
+| <img src="ss/trips_list.png" width="260" alt="Trips List Screen" /> | <img src="ss/trip_detail.png" width="260" alt="Trip Details and Split Tags" /> | <img src="ss/trip_breakdown.png" width="260" alt="Trip Breakdown Chart" /> |
 
-### Categories & Dynamic Color Picker
-| Categories & Transaction Counts | Add Category Sheet | HSV Color Picker |
+### Expenses, Quick Entry & Full Backup
+| Expenses List & Filters | Add Expense Dialog | Full Data Backup & Restore |
+| :---: | :---: | :---: |
+| <img src="ss/expenses_list.png" width="260" alt="Expenses List" /> | <img src="ss/add_expense.png" width="260" alt="Add Expense Dialog" /> | <img src="ss/backup_sheet.png" width="260" alt="Full Data Backup and Restore Sheet" /> |
+
+### Categories, Budgets & Dynamic Color Picker
+| Categories & Monthly Budgets | Add Category & Expanded Icons | HSV Color Picker |
 | :---: | :---: | :---: |
 | <img src="ss/categories.png" width="260" alt="Categories Screen" /> | <img src="ss/add_category.png" width="260" alt="Add Category Sheet" /> | <img src="ss/color_picker.png" width="260" alt="HSV Color Picker" /> |
 
