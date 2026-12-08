@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 
 import '../database/db_helper.dart';
 import '../models.dart';
+import '../services/shortcut_service.dart';
 import '../theme.dart';
 
 enum _TripDetailTab { transactions, breakdown }
@@ -68,7 +69,7 @@ class _TripsScreenState extends State<TripsScreen> {
   Future<void> _showTripEditor({Trip? existing}) async {
     await showDialog(
       context: context,
-      builder: (context) => _TripFormDialog(
+      builder: (context) => TripFormDialog(
         existing: existing,
         onSaved: (trip) async {
           if (existing == null) {
@@ -131,6 +132,11 @@ class _TripsScreenState extends State<TripsScreen> {
       appBar: AppBar(
         title: const Text('Trips'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.add_to_home_screen),
+            tooltip: 'Pin Trip Expense Shortcut',
+            onPressed: () => ShortcutService.pinAddTripExpenseShortcut(context),
+          ),
           TextButton.icon(
             onPressed: () => _showTripEditor(),
             icon: const Icon(Icons.add, color: AppTheme.primaryGreen, size: 18),
@@ -404,11 +410,13 @@ class _TripsScreenState extends State<TripsScreen> {
 class TripDetailScreen extends StatefulWidget {
   final Trip initialTrip;
   final VoidCallback? onMainExpensesChanged;
+  final bool openAddExpenseOnStart;
 
   const TripDetailScreen({
     super.key,
     required this.initialTrip,
     this.onMainExpensesChanged,
+    this.openAddExpenseOnStart = false,
   });
 
   @override
@@ -422,12 +430,22 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   List<ExpenseCategory> _categories = [];
   _TripDetailTab _activeTab = _TripDetailTab.transactions;
   _TripChartMode _chartMode = _TripChartMode.pie;
+  bool _didOpenInitialExpense = false;
 
   @override
   void initState() {
     super.initState();
     _trip = widget.initialTrip;
-    _loadData();
+    _loadData().then((_) {
+      if (widget.openAddExpenseOnStart && !_didOpenInitialExpense && mounted) {
+        _didOpenInitialExpense = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _addOrEditTripExpense();
+          }
+        });
+      }
+    });
   }
 
   Future<void> _loadData() async {
@@ -470,7 +488,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   Future<void> _editTrip() async {
     await showDialog(
       context: context,
-      builder: (context) => _TripFormDialog(
+      builder: (context) => TripFormDialog(
         existing: _trip,
         onSaved: (updated) async {
           await _dbHelper.updateTrip(updated);
@@ -567,6 +585,15 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       appBar: AppBar(
         title: Text(_trip.name),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.add_to_home_screen),
+            tooltip: 'Pin Shortcut for This Trip',
+            onPressed: () => ShortcutService.pinAddTripExpenseShortcut(
+              context,
+              tripId: _trip.id,
+              tripName: _trip.name,
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.edit_outlined),
             tooltip: 'Edit trip details',
@@ -1303,17 +1330,17 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 }
 
-class _TripFormDialog extends StatefulWidget {
+class TripFormDialog extends StatefulWidget {
   final Trip? existing;
   final Future<void> Function(Trip trip) onSaved;
 
-  const _TripFormDialog({this.existing, required this.onSaved});
+  const TripFormDialog({super.key, this.existing, required this.onSaved});
 
   @override
-  State<_TripFormDialog> createState() => _TripFormDialogState();
+  State<TripFormDialog> createState() => _TripFormDialogState();
 }
 
-class _TripFormDialogState extends State<_TripFormDialog> {
+class _TripFormDialogState extends State<TripFormDialog> {
   late final TextEditingController _nameController;
   late final TextEditingController _peopleController;
   late DateTime _startDate;

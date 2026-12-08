@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
+import '../services/shortcut_service.dart';
 import '../widgets/expense_editor_dialog.dart';
 
 class ExpensesScreen extends StatefulWidget {
@@ -114,33 +114,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
-  static const MethodChannel _shortcutChannel = MethodChannel('com.example.paisa_pulse/shortcuts');
-
-  Future<void> _pinAddExpenseShortcut() async {
-    try {
-      final supported = await _shortcutChannel.invokeMethod<bool>('pinAddExpenseShortcut') ?? false;
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            supported
-                ? 'Confirm the launcher prompt to add "Add Expense" to your home screen.'
-                : 'Pinned home-screen shortcuts are not supported by this launcher. Long-press the app icon instead.',
-          ),
-          backgroundColor: supported ? AppTheme.primaryGreen : AppTheme.primaryRed,
-        ),
-      );
-    } on MissingPluginException {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Home-screen shortcut pinning is supported on Android.'),
-          backgroundColor: AppTheme.primaryRed,
-        ),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     double totalAmount = _filteredExpenses.fold(0, (sum, item) => sum + item.amount);
@@ -152,7 +125,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           IconButton(
             icon: const Icon(Icons.add_to_home_screen),
             tooltip: 'Pin Add Expense Shortcut',
-            onPressed: _pinAddExpenseShortcut,
+            onPressed: () => ShortcutService.pinAddExpenseShortcut(context),
           ),
         ],
       ),

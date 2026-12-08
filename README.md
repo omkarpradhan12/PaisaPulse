@@ -45,6 +45,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - Dedicated **Trips** tab backed by separate SQLite tables (`trips` and `trip_expenses`), keeping trip spending isolated from main totals and monthly auto-export until settled.
   - Supports all standard and custom categories per trip, category breakdown charts, and a 3-way split mode per expense (**Split**, **Personal (100%)**, or **Excluded**).
   - **Post Share to Main Expenses:** Computes `(shared ÷ people) + personal` and posts your share into the main `expenses` table under the **Trip** category.
+  - **Trip Shortcuts:** Pin a general **Trip Expense** shortcut from the Trips tab or a per-trip shortcut right from inside any trip (`Icons.add_to_home_screen`) to jump straight into adding a trip expense.
 
 - **Category Management**
   - Create, edit, and delete custom categories with 55+ icons, optional monthly budgets (with progress bars and over-budget alert icons), and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
@@ -54,7 +55,7 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 - **Excel Auto-Export & Quick Actions**
   - On app launch and resume, checks for expenses from previous months, exports each past month to a 2-sheet `.xlsx` (`Expenses` + `Category Summary` with totals, transaction averages, and budgets) in the app documents directory, saves historical category snapshots to SQLite, and clears the archived rows.
   - Manual **Export** dialog in the Dashboard app bar with a `"Previous Month"` quick preset, inclusive end-date filtering, and optional custom report naming.
-  - App-icon long-press & pinned home-screen **Add Expense** shortcuts that launch directly into the Add Expense dialog.
+  - App-icon long-press & pinned home-screen **Add Expense** and **Add Trip Expense** shortcuts (including per-trip pinned shortcuts) that launch directly into adding an expense.
 
 ## Project Structure
 
@@ -67,7 +68,8 @@ lib/
 │   └── db_helper.dart            # SQLite schema, seeded default categories, and CRUD operations
 ├── services/
 │   ├── backup_service.dart       # Full JSON backup & merge/replace restore (with .xlsx archive bundle)
-│   └── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
+│   ├── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
+│   └── shortcut_service.dart     # Shared Android home-screen shortcut pinning helpers
 └── screens/
     ├── main_layout.dart          # Bottom navigation shell (4 tabs), centered FAB, Quick Actions, Add Expense dialog
     ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & backup

@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
+import '../services/shortcut_service.dart';
 import 'dashboard_screen.dart';
 import 'expenses_screen.dart';
 import 'trips_screen.dart';
@@ -18,10 +19,9 @@ class MainLayout extends StatefulWidget {
 }
 
 class _MainLayoutState extends State<MainLayout> {
-  static const MethodChannel _shortcutChannel = MethodChannel('com.example.paisa_pulse/shortcuts');
-
   int _currentIndex = 0;
   bool _isAddExpenseDialogOpen = false;
+  bool _isTripShortcutFlowOpen = false;
 
   final List<Widget> _screens = [];
   List<ExpenseCategory> _cachedCategories = [];
@@ -122,6 +122,10 @@ class _MainLayoutState extends State<MainLayout> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _openAddExpenseFromShortcut();
         });
+      } else if (shortcutType == 'add_trip_expense') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _openAddTripExpenseFromShortcut();
+        });
       }
     });
 
@@ -131,27 +135,161 @@ class _MainLayoutState extends State<MainLayout> {
         localizedTitle: 'Add Expense',
         icon: 'add_icon',
       ),
+      const ShortcutItem(
+        type: 'add_trip_expense',
+        localizedTitle: 'Add Trip Expense',
+        icon: 'trip_add_icon',
+      ),
     ]);
   }
 
   Future<void> _setupPinnedShortcuts() async {
-    _shortcutChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onShortcutAction' && call.arguments == 'add_expense') {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _openAddExpenseFromShortcut();
-        });
+    ShortcutService.channel.setMethodCallHandler((call) async {
+      if (call.method == 'onShortcutAction') {
+        _dispatchShortcutArguments(call.arguments);
       }
     });
 
     try {
-      final initialAction = await _shortcutChannel.invokeMethod<String>('getInitialShortcutAction');
-      if (initialAction == 'add_expense') {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _openAddExpenseFromShortcut();
-        });
+      final payload = await ShortcutService.channel
+          .invokeMethod<dynamic>('getInitialShortcutPayload');
+      if (payload != null) {
+        _dispatchShortcutArguments(payload);
+        return;
+      }
+      final initialAction = await ShortcutService.channel
+          .invokeMethod<String>('getInitialShortcutAction');
+      if (initialAction != null) {
+        _dispatchShortcutArguments(initialAction);
       }
     } on MissingPluginException {
       // Platform shortcut channel is unavailable on non-Android targets and tests.
+    }
+  }
+
+  void _dispatchShortcutArguments(dynamic rawArgs) {
+    String? action;
+    int? tripId;
+    if (rawArgs is String) {
+      action = rawArgs;
+    } else if (rawArgs is Map) {
+      action = rawArgs['action'] as String?;
+      final rawTripId = rawArgs['tripId'];
+      if (rawTripId is int) {
+        tripId = rawTripId;
+      }
+    }
+
+    if (action == 'add_expense') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _openAddExpenseFromShortcut();
+      });
+    } else if (action == 'add_trip_expense') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _openAddTripExpenseFromShortcut(tripId: tripId);
+      });
+    }
+  }
+
+  Future<void> _openAddTripExpenseFromShortcut({int? tripId}) async {
+    if (!mounted || _isTripShortcutFlowOpen) return;
+    _isTripShortcutFlowOpen = true;
+    try {
+      if (_currentIndex != 2) {
+        _onItemTapped(2);
+      }
+
+      final trips = await DatabaseHelper.instance.readAllTrips();
+      if (!mounted) return;
+
+      Trip? targetTrip;
+      if (tripId != null) {
+        targetTrip = trips.where((t) => t.id == tripId).firstOrNull;
+        if (targetTrip == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('That trip was deleted. Choose or create a trip.'),
+              backgroundColor: AppTheme.primaryRed,
+            ),
+          );
+          return;
+        }
+      } else if (trips.isEmpty) {
+        Trip? createdTrip;
+        await showDialog(
+          context: context,
+          builder: (context) => TripFormDialog(
+            onSaved: (trip) async {
+              createdTrip = await DatabaseHelper.instance.createTrip(trip);
+            },
+          ),
+        );
+        if (!mounted || createdTrip == null) return;
+        _refreshAllScreens();
+        targetTrip = createdTrip;
+      } else if (trips.length == 1) {
+        targetTrip = trips.first;
+      } else {
+        final unsettled = trips.where((t) => !t.isSettled).toList();
+        if (unsettled.length == 1) {
+          targetTrip = unsettled.first;
+        } else {
+          targetTrip = await showDialog<Trip>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              backgroundColor: AppTheme.getCardColor(ctx),
+              title: const Text('Choose Trip'),
+              children: trips
+                  .map(
+                    (trip) => SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, trip),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                trip.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 15,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            Text(
+                              '${trip.peopleCount} ${trip.peopleCount == 1 ? 'person' : 'people'}',
+                              style: TextStyle(
+                                color: AppTheme.getTextMuted(ctx),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          );
+        }
+      }
+
+      if (!mounted || targetTrip == null) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => TripDetailScreen(
+            initialTrip: targetTrip!,
+            openAddExpenseOnStart: true,
+            onMainExpensesChanged: _refreshAllScreens,
+          ),
+        ),
+      );
+      _refreshAllScreens();
+    } finally {
+      _isTripShortcutFlowOpen = false;
     }
   }
 
