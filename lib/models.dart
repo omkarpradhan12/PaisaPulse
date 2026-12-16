@@ -307,6 +307,48 @@ enum TripSplitMode {
   }
 }
 
+class MonthlyIncome {
+  final String monthKey;
+  final double amount;
+  final DateTime updatedAt;
+
+  const MonthlyIncome({
+    required this.monthKey,
+    required this.amount,
+    required this.updatedAt,
+  });
+
+  MonthlyIncome copyWith({
+    String? monthKey,
+    double? amount,
+    DateTime? updatedAt,
+  }) {
+    return MonthlyIncome(
+      monthKey: monthKey ?? this.monthKey,
+      amount: amount ?? this.amount,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'monthKey': monthKey,
+      'amount': amount,
+      'updatedAt': updatedAt.toIso8601String(),
+    };
+  }
+
+  factory MonthlyIncome.fromMap(Map<String, dynamic> map) {
+    return MonthlyIncome(
+      monthKey: map['monthKey'] as String,
+      amount: (map['amount'] as num).toDouble(),
+      updatedAt: map['updatedAt'] != null
+          ? DateTime.parse(map['updatedAt'] as String)
+          : DateTime.now(),
+    );
+  }
+}
+
 class Trip {
   static const String selfParticipant = 'Me';
 
@@ -314,31 +356,152 @@ class Trip {
   final String name;
   final int peopleCount;
   final List<String> participants;
+  final Map<String, int> participantShares;
   final DateTime startDate;
   final DateTime? endDate;
   final bool isSettled;
   final int? settledExpenseId;
   final DateTime createdAt;
 
-  Trip({
+  Trip._internal({
     this.id,
     required this.name,
-    required int peopleCount,
-    List<String>? participants,
+    required this.peopleCount,
+    required this.participants,
+    required this.participantShares,
     required this.startDate,
     this.endDate,
-    this.isSettled = false,
+    required this.isSettled,
     this.settledExpenseId,
+    required this.createdAt,
+  });
+
+  factory Trip({
+    int? id,
+    required String name,
+    int? peopleCount,
+    List<String>? participants,
+    Map<String, int>? participantShares,
+    required DateTime startDate,
+    DateTime? endDate,
+    bool isSettled = false,
+    int? settledExpenseId,
     DateTime? createdAt,
-  }) : peopleCount = peopleCount.clamp(1, 999),
-       participants = normalizeParticipants(
-         participants,
-         peopleCount.clamp(1, 999),
-       ),
-       createdAt = createdAt ?? DateTime.now();
+  }) {
+    final normalizedState = _resolveParticipantsAndShares(
+      rawParticipants: participants,
+      rawShares: participantShares,
+      targetPeopleCount: peopleCount,
+    );
+    return Trip._internal(
+      id: id,
+      name: name,
+      peopleCount: normalizedState.totalShares,
+      participants: normalizedState.participants,
+      participantShares: normalizedState.shares,
+      startDate: startDate,
+      endDate: endDate,
+      isSettled: isSettled,
+      settledExpenseId: settledExpenseId,
+      createdAt: createdAt ?? DateTime.now(),
+    );
+  }
 
   String get selfName =>
       participants.isNotEmpty ? participants.first : selfParticipant;
+
+  int get totalShares => peopleCount;
+
+  int get selfShares => sharesFor(selfName);
+
+  int sharesFor(String member) {
+    final direct = participantShares[member];
+    if (direct != null) return direct;
+    final key = member.trim().toLowerCase();
+    for (final entry in participantShares.entries) {
+      if (entry.key.trim().toLowerCase() == key) {
+        return entry.value;
+      }
+    }
+    return 1;
+  }
+
+  static ({
+    List<String> participants,
+    Map<String, int> shares,
+    int totalShares,
+  }) _resolveParticipantsAndShares({
+    List<String>? rawParticipants,
+    Map<String, int>? rawShares,
+    int? targetPeopleCount,
+  }) {
+    final explicitShares = <String, int>{};
+    if (rawShares != null) {
+      for (final entry in rawShares.entries) {
+        final key = entry.key.trim().toLowerCase();
+        if (key.isEmpty) continue;
+        explicitShares[key] = entry.value.clamp(1, 99);
+      }
+    }
+
+    final initialCleaned = normalizeParticipants(
+      rawParticipants,
+      rawParticipants?.length ?? (targetPeopleCount ?? 1),
+    );
+    final initialTotalShares = initialCleaned.fold<int>(
+      0,
+      (sum, member) => sum + (explicitShares[member.toLowerCase()] ?? 1),
+    );
+
+    final targetCount =
+        (targetPeopleCount ?? initialTotalShares).clamp(1, 999);
+    var participants = List<String>.from(initialCleaned);
+    final shares = <String, int>{
+      for (final m in participants) m: explicitShares[m.toLowerCase()] ?? 1,
+    };
+
+    var currentTotal = shares.values.fold<int>(0, (a, b) => a + b);
+    final seen = {for (final m in participants) m.toLowerCase()};
+
+    // Grow with 1x placeholder members when headcount increases.
+    var nextIndex = 2;
+    while (currentTotal < targetCount) {
+      final candidate = 'Person $nextIndex';
+      nextIndex++;
+      if (seen.add(candidate.toLowerCase())) {
+        participants.add(candidate);
+        shares[candidate] = 1;
+        currentTotal++;
+      }
+    }
+
+    // Shrink by reducing >1 weights first, then trimming trailing members.
+    while (currentTotal > targetCount && participants.isNotEmpty) {
+      var reduced = false;
+      for (var i = participants.length - 1; i >= 0; i--) {
+        final m = participants[i];
+        final w = shares[m] ?? 1;
+        if (w > 1) {
+          shares[m] = w - 1;
+          currentTotal--;
+          reduced = true;
+          break;
+        }
+      }
+      if (!reduced) {
+        if (participants.length == 1) break;
+        final removed = participants.removeLast();
+        shares.remove(removed);
+        currentTotal--;
+      }
+    }
+
+    return (
+      participants: List<String>.unmodifiable(participants),
+      shares: Map<String, int>.unmodifiable(shares),
+      totalShares: shares.values.fold<int>(0, (a, b) => a + b).clamp(1, 999),
+    );
+  }
 
   static List<String> normalizeParticipants(List<String>? raw, int count) {
     final target = count.clamp(1, 999);
@@ -379,6 +542,7 @@ class Trip {
     String? name,
     int? peopleCount,
     List<String>? participants,
+    Map<String, int>? participantShares,
     DateTime? startDate,
     DateTime? endDate,
     bool clearEndDate = false,
@@ -387,17 +551,29 @@ class Trip {
     bool clearSettledExpenseId = false,
     DateTime? createdAt,
   }) {
-    final nextCount =
-        (peopleCount ?? participants?.length ?? this.peopleCount).clamp(1, 999);
-    final nextParticipants = normalizeParticipants(
-      participants ?? this.participants,
-      nextCount,
+    final nextParticipants = participants ?? this.participants;
+    final nextShares = participantShares ?? this.participantShares;
+    final explicitSum = nextParticipants.fold<int>(
+      0,
+      (sum, member) {
+        final direct = nextShares[member];
+        if (direct != null) return sum + direct.clamp(1, 99);
+        final key = member.trim().toLowerCase();
+        for (final e in nextShares.entries) {
+          if (e.key.trim().toLowerCase() == key) {
+            return sum + e.value.clamp(1, 99);
+          }
+        }
+        return sum + 1;
+      },
     );
+
     return Trip(
       id: id ?? this.id,
       name: name ?? this.name,
-      peopleCount: nextCount,
+      peopleCount: peopleCount ?? explicitSum,
       participants: nextParticipants,
+      participantShares: nextShares,
       startDate: startDate ?? this.startDate,
       endDate: clearEndDate ? null : (endDate ?? this.endDate),
       isSettled: isSettled ?? this.isSettled,
@@ -414,6 +590,7 @@ class Trip {
       'name': name,
       'peopleCount': peopleCount,
       'participants': jsonEncode(participants),
+      'participantShares': jsonEncode(participantShares),
       'startDate': startDate.toIso8601String(),
       'endDate': endDate?.toIso8601String(),
       'isSettled': isSettled ? 1 : 0,
@@ -437,11 +614,33 @@ class Trip {
       parsedParticipants = rawParticipants.map((e) => e.toString()).toList();
     }
 
+    Map<String, int>? parsedShares;
+    final rawShares = map['participantShares'];
+    dynamic decodedShares = rawShares;
+    if (rawShares is String && rawShares.trim().isNotEmpty) {
+      try {
+        decodedShares = jsonDecode(rawShares);
+      } catch (_) {
+        decodedShares = null;
+      }
+    }
+    if (decodedShares is Map) {
+      parsedShares = <String, int>{};
+      decodedShares.forEach((key, value) {
+        final k = key.toString().trim();
+        final v = (value as num?)?.toInt();
+        if (k.isNotEmpty && v != null && v >= 1) {
+          parsedShares![k] = v;
+        }
+      });
+    }
+
     return Trip(
       id: map['id'] as int?,
       name: map['name'] as String,
       peopleCount: people,
       participants: parsedParticipants,
+      participantShares: parsedShares,
       startDate: DateTime.parse(map['startDate'] as String),
       endDate: map['endDate'] != null
           ? DateTime.parse(map['endDate'] as String)
@@ -547,6 +746,7 @@ class TripExpense {
 class TripParticipantSummary {
   final String name;
   final bool isSelf;
+  final int shareCount;
   final double paidSharedSettled;
   final double paidSharedPending;
   final double paidPersonal;
@@ -556,6 +756,7 @@ class TripParticipantSummary {
   const TripParticipantSummary({
     required this.name,
     required this.isSelf,
+    required this.shareCount,
     required this.paidSharedSettled,
     required this.paidSharedPending,
     required this.paidPersonal,
@@ -612,7 +813,7 @@ class TripBreakdown {
 
   factory TripBreakdown.compute(Trip trip, List<TripExpense> items) {
     final activeMembers = trip.participants;
-    final people = activeMembers.length;
+    final totalShares = trip.totalShares;
     final selfName = trip.selfName;
 
     final orderedMembers = List<String>.from(activeMembers);
@@ -668,23 +869,24 @@ class TripBreakdown {
       }
     }
 
-    final pendingPerPerson = people > 0 ? pendingShared / people : 0.0;
+    final pendingPerShare = totalShares > 0 ? pendingShared / totalShares : 0.0;
     final summaries = <TripParticipantSummary>[];
-    final creditors = <MapEntry<String, double>>[];
-    final debtors = <MapEntry<String, double>>[];
+    final nonZeroBalances = <MapEntry<String, double>>[];
 
     for (final member in orderedMembers) {
       final isActive = activeKeys.contains(member.toLowerCase());
+      final weight = isActive ? trip.sharesFor(member) : 0;
       final paidSettled = paidSettledBy[member] ?? 0.0;
       final paidPend = paidPendingBy[member] ?? 0.0;
       final paidPers = paidPersonalBy[member] ?? 0.0;
-      final shareOwed = isActive ? pendingPerPerson : 0.0;
+      final shareOwed = pendingPerShare * weight;
       final net = paidPend - shareOwed;
 
       summaries.add(
         TripParticipantSummary(
           name: member,
           isSelf: member == selfName,
+          shareCount: weight,
           paidSharedSettled: paidSettled,
           paidSharedPending: paidPend,
           paidPersonal: paidPers,
@@ -693,48 +895,14 @@ class TripBreakdown {
         ),
       );
 
-      if (net > 0.005) {
-        creditors.add(MapEntry(member, net));
-      } else if (net < -0.005) {
-        debtors.add(MapEntry(member, -net));
+      if (net.abs() > 0.005) {
+        nonZeroBalances.add(MapEntry(member, net));
       }
     }
 
-    creditors.sort((a, b) => b.value.compareTo(a.value));
-    debtors.sort((a, b) => b.value.compareTo(a.value));
+    final transfers = _simplifyTransfers(nonZeroBalances);
+    final share = ((shared / totalShares) * trip.selfShares) + personal;
 
-    final transfers = <TripSettlementTransfer>[];
-    var ci = 0;
-    var di = 0;
-    var credRemaining = creditors.isNotEmpty ? creditors[0].value : 0.0;
-    var debtRemaining = debtors.isNotEmpty ? debtors[0].value : 0.0;
-
-    while (ci < creditors.length && di < debtors.length) {
-      final rawTransfer =
-          credRemaining < debtRemaining ? credRemaining : debtRemaining;
-      final rounded = (rawTransfer * 100).round() / 100;
-      if (rounded >= 0.01) {
-        transfers.add(
-          TripSettlementTransfer(
-            from: debtors[di].key,
-            to: creditors[ci].key,
-            amount: rounded,
-          ),
-        );
-      }
-      credRemaining -= rawTransfer;
-      debtRemaining -= rawTransfer;
-      if (credRemaining <= 0.005) {
-        ci++;
-        if (ci < creditors.length) credRemaining = creditors[ci].value;
-      }
-      if (debtRemaining <= 0.005) {
-        di++;
-        if (di < debtors.length) debtRemaining = debtors[di].value;
-      }
-    }
-
-    final share = (shared / people) + personal;
     return TripBreakdown(
       totalSpent: shared + personal + excluded,
       sharedTotal: shared,
@@ -750,5 +918,158 @@ class TripBreakdown {
       participantSummaries: List.unmodifiable(summaries),
       pendingTransfers: List.unmodifiable(transfers),
     );
+  }
+
+  /// Simplifies trip balances in Splitwise style using exact pair/subgroup
+  /// zero-sum cancellation before greedy largest-to-largest matching.
+  static List<TripSettlementTransfer> _simplifyTransfers(
+    List<MapEntry<String, double>> netBalances,
+  ) {
+    final entries = <MapEntry<String, int>>[
+      for (final b in netBalances)
+        if ((b.value * 100).round() != 0)
+          MapEntry(b.key, (b.value * 100).round()),
+    ];
+    if (entries.length < 2) return const [];
+
+    // Rebalance any integer rounding residual so total paise sum is exactly 0.
+    var sumCents = entries.fold<int>(0, (sum, e) => sum + e.value);
+    if (sumCents != 0) {
+      entries.sort((a, b) => b.value.abs().compareTo(a.value.abs()));
+      var idx = 0;
+      while (sumCents != 0 && entries.isNotEmpty) {
+        final step = sumCents > 0 ? -1 : 1;
+        entries[idx] = MapEntry(entries[idx].key, entries[idx].value + step);
+        sumCents += step;
+        idx = (idx + 1) % entries.length;
+      }
+    }
+
+    entries.removeWhere((e) => e.value == 0);
+    return _simplifyIntegerSubgroup(entries);
+  }
+
+  static List<TripSettlementTransfer> _simplifyIntegerSubgroup(
+    List<MapEntry<String, int>> group,
+  ) {
+    if (group.length < 2) return const [];
+
+    final transfers = <TripSettlementTransfer>[];
+    final remaining = List<MapEntry<String, int>>.from(group);
+
+    // Stage 1: Cancel exact opposite pairs immediately (A owes +X, B gets -X).
+    var matchedPair = true;
+    while (matchedPair && remaining.length >= 2) {
+      matchedPair = false;
+      for (var i = 0; i < remaining.length; i++) {
+        for (var j = i + 1; j < remaining.length; j++) {
+          if (remaining[i].value + remaining[j].value == 0) {
+            final creditor =
+                remaining[i].value > 0 ? remaining[i] : remaining[j];
+            final debtor =
+                remaining[i].value < 0 ? remaining[i] : remaining[j];
+            transfers.add(
+              TripSettlementTransfer(
+                from: debtor.key,
+                to: creditor.key,
+                amount: creditor.value / 100.0,
+              ),
+            );
+            remaining.removeAt(j);
+            remaining.removeAt(i);
+            matchedPair = true;
+            break;
+          }
+        }
+        if (matchedPair) break;
+      }
+    }
+
+    if (remaining.length < 2) return transfers;
+
+    // Stage 2: Exact zero-sum subset splitting for typical group sizes.
+    if (remaining.length >= 4 && remaining.length <= 14) {
+      for (var size = 3; size <= remaining.length ~/ 2; size++) {
+        final subsetIndices = _findZeroSumSubset(remaining, size);
+        if (subsetIndices != null) {
+          final indexSet = subsetIndices.toSet();
+          final subA = <MapEntry<String, int>>[];
+          final subB = <MapEntry<String, int>>[];
+          for (var i = 0; i < remaining.length; i++) {
+            if (indexSet.contains(i)) {
+              subA.add(remaining[i]);
+            } else {
+              subB.add(remaining[i]);
+            }
+          }
+          transfers.addAll(_simplifyIntegerSubgroup(subA));
+          transfers.addAll(_simplifyIntegerSubgroup(subB));
+          return transfers;
+        }
+      }
+    }
+
+    // Stage 3: Greedy largest-creditor / largest-debtor matching.
+    final creditors = remaining.where((e) => e.value > 0).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final debtors = remaining
+        .where((e) => e.value < 0)
+        .map((e) => MapEntry(e.key, -e.value))
+        .toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    var ci = 0;
+    var di = 0;
+    var credRem = creditors.isNotEmpty ? creditors[0].value : 0;
+    var debtRem = debtors.isNotEmpty ? debtors[0].value : 0;
+
+    while (ci < creditors.length && di < debtors.length) {
+      final transferCents = credRem < debtRem ? credRem : debtRem;
+      if (transferCents > 0) {
+        transfers.add(
+          TripSettlementTransfer(
+            from: debtors[di].key,
+            to: creditors[ci].key,
+            amount: transferCents / 100.0,
+          ),
+        );
+      }
+      credRem -= transferCents;
+      debtRem -= transferCents;
+      if (credRem <= 0) {
+        ci++;
+        if (ci < creditors.length) credRem = creditors[ci].value;
+      }
+      if (debtRem <= 0) {
+        di++;
+        if (di < debtors.length) debtRem = debtors[di].value;
+      }
+    }
+
+    return transfers;
+  }
+
+  static List<int>? _findZeroSumSubset(
+    List<MapEntry<String, int>> items,
+    int targetSize,
+  ) {
+    final chosen = <int>[];
+
+    bool dfs(int start, int runningSum) {
+      if (chosen.length == targetSize) {
+        return runningSum == 0;
+      }
+      final needed = targetSize - chosen.length;
+      for (var i = start; i <= items.length - needed; i++) {
+        chosen.add(i);
+        if (dfs(i + 1, runningSum + items[i].value)) {
+          return true;
+        }
+        chosen.removeLast();
+      }
+      return false;
+    }
+
+    return dfs(0, 0) ? List<int>.from(chosen) : null;
   }
 }

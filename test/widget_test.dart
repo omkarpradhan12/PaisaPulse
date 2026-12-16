@@ -12,9 +12,11 @@ import 'package:sqflite/sqflite.dart';
 import 'package:paisa_pulse/database/db_helper.dart';
 import 'package:paisa_pulse/main.dart';
 import 'package:paisa_pulse/models.dart';
+import 'package:paisa_pulse/screens/dashboard_screen.dart';
 import 'package:paisa_pulse/services/backup_service.dart';
 import 'package:paisa_pulse/services/export_service.dart';
 import 'package:paisa_pulse/theme.dart';
+import 'package:paisa_pulse/widgets/interactive_pie_chart.dart';
 
 class FakeDatabaseHelper extends DatabaseHelper {
   FakeDatabaseHelper() : super.forTest();
@@ -46,6 +48,7 @@ class FakeDatabaseHelper extends DatabaseHelper {
   final List<CategoryReportStat> categoryStats = [];
   final List<Trip> trips = [];
   final List<TripExpense> tripExpenses = [];
+  final Map<String, MonthlyIncome> monthlyIncomes = {};
 
   @override
   Future<Database> get database => throw UnimplementedError('Not needed in fake');
@@ -324,6 +327,37 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<MonthlyIncome?> readMonthlyIncome(String monthKey) async {
+    return monthlyIncomes[monthKey];
+  }
+
+  @override
+  Future<List<MonthlyIncome>> readAllMonthlyIncomes() async {
+    final list = monthlyIncomes.values.toList()
+      ..sort((a, b) => b.monthKey.compareTo(a.monthKey));
+    return list;
+  }
+
+  @override
+  Future<MonthlyIncome> upsertMonthlyIncome(
+    String monthKey,
+    double amount,
+  ) async {
+    final record = MonthlyIncome(
+      monthKey: monthKey,
+      amount: double.parse(amount.toStringAsFixed(2)),
+      updatedAt: DateTime.now(),
+    );
+    monthlyIncomes[monthKey] = record;
+    return record;
+  }
+
+  @override
+  Future<int> deleteMonthlyIncome(String monthKey) async {
+    return monthlyIncomes.remove(monthKey) != null ? 1 : 0;
+  }
+
+  @override
   Future<void> restoreBackupData({
     required List<ExpenseCategory> categories,
     required List<ExpenseItem> expenses,
@@ -331,9 +365,14 @@ class FakeDatabaseHelper extends DatabaseHelper {
     required List<CategoryReportStat> categoryReportStats,
     required List<Trip> trips,
     required List<TripExpense> tripExpenses,
+    List<MonthlyIncome> monthlyIncomes = const [],
     required bool replaceExisting,
   }) async {
     if (replaceExisting) {
+      this.monthlyIncomes.clear();
+      for (final inc in monthlyIncomes) {
+        this.monthlyIncomes[inc.monthKey] = inc;
+      }
       this.categories
         ..clear()
         ..addAll(categories);
@@ -435,6 +474,10 @@ class FakeDatabaseHelper extends DatabaseHelper {
         );
       }
     }
+
+    for (final inc in monthlyIncomes) {
+      this.monthlyIncomes.putIfAbsent(inc.monthKey, () => inc);
+    }
   }
 
   @override
@@ -448,6 +491,7 @@ void main() {
 
   setUp(() {
     AppTheme.useGoogleFonts = false;
+    DashboardScreen.suppressAutoIncomeDialogInTests = true;
     fakeDb = FakeDatabaseHelper();
     DatabaseHelper.testInstance = fakeDb;
     SharedPreferences.setMockInitialValues({});
@@ -485,6 +529,7 @@ void main() {
 
   tearDown(() {
     AppTheme.useGoogleFonts = true;
+    DashboardScreen.suppressAutoIncomeDialogInTests = false;
     DatabaseHelper.testInstance = null;
   });
 
@@ -1522,5 +1567,189 @@ void main() {
     await tester.tap(find.text('Mark All Settled'));
     await tester.pumpAndSettle();
     expect(find.text('All split expenses are marked settled.'), findsOneWidget);
+  });
+
+  test('Trip participant share weights (covers 2+) and exact Splitwise simplification work accurately', () {
+    // 4 members where Rahul covers 2 people => total 5 shares (split ÷ 5).
+    final trip = Trip(
+      id: 1,
+      name: '5-Person Villa',
+      peopleCount: 5,
+      participants: const ['Me', 'Rahul', 'Aman', 'Neha'],
+      participantShares: const {'Rahul': 2},
+      startDate: DateTime(2026, 12, 20),
+    );
+    expect(trip.totalShares, 5);
+    expect(trip.sharesFor('Rahul'), 2);
+    expect(trip.participants.length, 4);
+
+    final dinner = TripExpense(
+      id: 1,
+      tripId: 1,
+      categoryId: 1,
+      amount: 5000,
+      date: DateTime(2026, 12, 20),
+      note: 'Dinner',
+      splitMode: TripSplitMode.split,
+      paidBy: 'Aman',
+    );
+    final breakdown = TripBreakdown.compute(trip, [dinner]);
+    expect(breakdown.yourShare, 1000); // 5000 / 5 * 1
+    final byName = {
+      for (final s in breakdown.participantSummaries) s.name: s,
+    };
+    expect(byName['Rahul']!.shareCount, 2);
+    expect(byName['Rahul']!.pendingShareOwed, 2000);
+    expect(byName['Rahul']!.netPendingBalance, -2000);
+    expect(byName['Aman']!.netPendingBalance, 4000);
+
+    // Exact subset-sum cancellation reduces [500, 400, -400, -300, -200] to 3 transfers (instead of 4)
+    final subsetTrip = Trip(
+      id: 2,
+      name: 'Subset Cancel',
+      peopleCount: 5,
+      participants: const ['A', 'B', 'C', 'D', 'E'],
+      startDate: DateTime(2026, 12, 21),
+    );
+    // Total shared = 2500 => 500 per person.
+    // Paid: A=1000 (+500), B=900 (+400), C=100 (-400), D=200 (-300), E=300 (-200).
+    final subsetItems = [
+      TripExpense(tripId: 2, categoryId: 1, amount: 1000, date: DateTime(2026, 12, 21), note: 'A', paidBy: 'A'),
+      TripExpense(tripId: 2, categoryId: 1, amount: 900, date: DateTime(2026, 12, 21), note: 'B', paidBy: 'B'),
+      TripExpense(tripId: 2, categoryId: 1, amount: 100, date: DateTime(2026, 12, 21), note: 'C', paidBy: 'C'),
+      TripExpense(tripId: 2, categoryId: 1, amount: 200, date: DateTime(2026, 12, 21), note: 'D', paidBy: 'D'),
+      TripExpense(tripId: 2, categoryId: 1, amount: 300, date: DateTime(2026, 12, 21), note: 'E', paidBy: 'E'),
+    ];
+    final subsetBreakdown = TripBreakdown.compute(subsetTrip, subsetItems);
+    expect(subsetBreakdown.pendingTransfers.length, 3);
+    expect(
+      subsetBreakdown.pendingTransfers.any((t) => t.from == 'C' && t.to == 'B' && t.amount == 400),
+      isTrue,
+    );
+  });
+
+  testWidgets('Trip Members dialog updates covers-2 share multiplier and recalculates split',
+      (WidgetTester tester) async {
+    final trip = await fakeDb.createTrip(
+      Trip(
+        name: 'Team Trip',
+        peopleCount: 3,
+        participants: const ['Me', 'Rahul', 'Aman'],
+        startDate: DateTime(2026, 12, 20),
+      ),
+    );
+    await fakeDb.createTripExpense(
+      TripExpense(
+        tripId: trip.id!,
+        categoryId: 1,
+        amount: 4000,
+        date: DateTime(2026, 12, 20),
+        note: 'Resort',
+        paidBy: 'Aman',
+      ),
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Trips'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Team Trip'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Members'));
+    await tester.pumpAndSettle();
+
+    // Bump Rahul (2nd member) to 2x => 4 total shares => Aman +3000, Rahul -2000, Me -1000
+    await tester.tap(find.byTooltip('Increase shares').at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('4 shares total'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Covers 2'), findsOneWidget);
+    expect(find.text('Owes ₹ 2,000'), findsOneWidget);
+    expect(find.text('Owes ₹ 1,000'), findsOneWidget);
+    expect(find.text('Gets ₹ 3,000'), findsOneWidget);
+  });
+
+  testWidgets('Monthly income rollover prompt, mid-month add/edit, savings-dip alert, Cumulative trend, and pie spin work',
+      (WidgetTester tester) async {
+    DashboardScreen.suppressAutoIncomeDialogInTests = false;
+    final now = DateTime.now();
+    final monthKey = ExportService.monthKeyFor(now);
+    SharedPreferences.setMockInitialValues({
+      ExportService.pendingIncomePromptKey: monthKey,
+    });
+
+    await fakeDb.createExpense(
+      ExpenseItem(
+        categoryId: 1,
+        amount: 12400,
+        date: DateTime(now.year, now.month, 1),
+        note: 'Rent & groceries',
+      ),
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Month-rollover income dialog popped automatically
+    expect(find.textContaining('Set Income ·'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '10000');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Save Income'));
+    await tester.pumpAndSettle();
+
+    // 12,400 spent vs 10,000 income => Savings dip: ₹ 2,400
+    expect(find.text('Income: ₹ 10,000'), findsOneWidget);
+    expect(find.text('Savings dip: ₹ 2,400'), findsOneWidget);
+
+    // Mid-month: add +5,000 to income => 15,000 => Left: ₹ 2,600
+    await tester.tap(find.text('Add / Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '5000');
+    await tester.pumpAndSettle();
+    expect(find.text('New total: ₹ 15,000'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Update'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Income: ₹ 15,000'), findsOneWidget);
+    expect(find.text('Left: ₹ 2,600'), findsOneWidget);
+
+    // Clear snackbar before interacting with the pie chart underneath
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // InteractivePieChart drag spin works cleanly
+    final pieFinder = find.byType(InteractivePieChart);
+    expect(pieFinder, findsOneWidget);
+    await tester.ensureVisible(pieFinder);
+    await tester.fling(pieFinder, const Offset(80, 30), 600);
+    await tester.pumpAndSettle();
+
+    // LineChart details: switch to Trend and toggle Daily -> Cumulative
+    await tester.ensureVisible(find.text('Trend'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trend'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LineChart), findsOneWidget);
+    expect(find.text('Daily'), findsOneWidget);
+    expect(find.text('Cumulative'), findsOneWidget);
+    await tester.tap(find.text('Cumulative'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LineChart), findsOneWidget);
+
+    // Backup includes monthlyIncomes
+    final json = await BackupService.buildBackupJson(includeXlsxFiles: false);
+    final parsed = BackupService.parseAndValidateBackup(json);
+    expect(parsed.monthlyIncomes.length, 1);
+    expect(parsed.monthlyIncomes.single.amount, 15000);
   });
 }

@@ -6,6 +6,7 @@ import '../database/db_helper.dart';
 import '../models.dart';
 import '../services/shortcut_service.dart';
 import '../theme.dart';
+import '../widgets/interactive_pie_chart.dart';
 
 enum _TripDetailTab { transactions, balances, breakdown }
 
@@ -554,10 +555,16 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       context: context,
       builder: (context) => _TripMembersDialog(
         participants: previous.participants,
-        onSaved: (nextParticipants) async {
+        participantShares: previous.participantShares,
+        onSaved: (nextParticipants, nextShares) async {
+          final totalShares = nextParticipants.fold<int>(
+            0,
+            (sum, m) => sum + (nextShares[m] ?? 1),
+          );
           final updated = previous.copyWith(
-            peopleCount: nextParticipants.length,
+            peopleCount: totalShares,
             participants: nextParticipants,
+            participantShares: nextShares,
           );
           final renames = _computeParticipantRenames(
             previous.participants,
@@ -1422,6 +1429,29 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                                         ),
                                       ),
                                     ],
+                                    if (member.shareCount > 1) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.primaryBlue
+                                              .withValues(alpha: 0.16),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          'Covers ${member.shareCount}',
+                                          style: const TextStyle(
+                                            color: AppTheme.primaryBlue,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                                 const SizedBox(height: 2),
@@ -1758,58 +1788,33 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           ),
           const SizedBox(height: 16),
           if (_chartMode == _TripChartMode.pie)
-            SizedBox(
-              height: 185,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  PieChart(
-                    PieChartData(
-                      sectionsSpace: 0,
-                      centerSpaceRadius: 38,
-                      sections: sortedEntries.map((entry) {
-                        final cat = _resolveCategory(entry.key);
-                        return PieChartSectionData(
-                          color: cat.color,
-                          value: entry.value,
-                          title:
-                              '${((entry.value / breakdown.totalSpent) * 100).toStringAsFixed(0)}%',
-                          radius: 46,
-                          titleStyle: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _formatTripCurrency(breakdown.totalSpent),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                        ),
-                      ),
-                      Text(
-                        'Trip Total',
-                        style: TextStyle(
-                          color: AppTheme.getTextMuted(context),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+            InteractivePieChart(
+              height: 195,
+              centerSpaceRadius: 40,
+              sectionRadius: 46,
+              centerTopText: _formatTripCurrency(breakdown.totalSpent),
+              centerBottomText: 'Trip Total',
+              slices: sortedEntries.map((entry) {
+                final cat = _resolveCategory(entry.key);
+                final pct = breakdown.totalSpent > 0
+                    ? ((entry.value / breakdown.totalSpent) * 100)
+                        .toStringAsFixed(0)
+                    : '0';
+                return InteractivePieSlice(
+                  label: cat.name,
+                  value: entry.value,
+                  color: cat.color,
+                  formattedAmount: _formatTripCurrency(entry.value),
+                  percentageLabel: '$pct%',
+                );
+              }).toList(),
             )
           else
             SizedBox(
               height: 190,
               child: BarChart(
+                duration: const Duration(milliseconds: 350),
+                curve: Curves.easeOutCubic,
                 BarChartData(
                   alignment: BarChartAlignment.spaceAround,
                   maxY: sortedEntries.first.value * 1.2,
@@ -2005,6 +2010,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
   late final TextEditingController _nameController;
   late final TextEditingController _peopleController;
   late List<String> _participants;
+  late Map<String, int> _participantShares;
   late DateTime _startDate;
   DateTime? _endDate;
   String? _error;
@@ -2022,6 +2028,9 @@ class _TripFormDialogState extends State<TripFormDialog> {
       widget.existing?.participants ??
           Trip.normalizeParticipants(null, initialCount),
     );
+    _participantShares = {
+      for (final m in _participants) m: widget.existing?.sharesFor(m) ?? 1,
+    };
     _startDate = widget.existing?.startDate ?? DateTime.now();
     _endDate = widget.existing?.endDate;
   }
@@ -2034,29 +2043,107 @@ class _TripFormDialogState extends State<TripFormDialog> {
   }
 
   void _syncParticipantsForCount(int count) {
+    final normalized = Trip(
+      name: _nameController.text.trim().isEmpty
+          ? 'Trip'
+          : _nameController.text.trim(),
+      peopleCount: count,
+      participants: _participants,
+      participantShares: _participantShares,
+      startDate: _startDate,
+    );
     setState(() {
-      _participants = List<String>.from(
-        Trip.normalizeParticipants(_participants, count),
-      );
+      _participants = List<String>.from(normalized.participants);
+      _participantShares = {
+        for (final m in _participants) m: normalized.sharesFor(m),
+      };
     });
   }
 
   Future<void> _renameMemberAt(int index) async {
-    final controller = TextEditingController(text: _participants[index]);
+    final oldName = _participants[index];
+    final controller = TextEditingController(text: oldName);
+    var shareCount = _participantShares[oldName] ?? 1;
     String? renameError;
-    final renamed = await showDialog<String>(
+    final result = await showDialog<({String name, int shares})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           backgroundColor: AppTheme.getCardColor(ctx),
-          title: Text(index == 0 ? 'Rename Yourself' : 'Rename Member'),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: 'Member Name',
-              errorText: renameError,
-            ),
+          title: Text(index == 0 ? 'Edit Yourself' : 'Edit Member'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Member Name',
+                  errorText: renameError,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Covers people',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        'Share weight in group split',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.getTextMuted(ctx),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.getBgColor(ctx),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppTheme.getBorderColor(ctx)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove, size: 16),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(),
+                          onPressed: shareCount > 1
+                              ? () => setDialogState(() => shareCount--)
+                              : null,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Text(
+                            '${shareCount}x',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add, size: 16),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(),
+                          onPressed: shareCount < 20
+                              ? () => setDialogState(() => shareCount++)
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -2082,7 +2169,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
                   setDialogState(() => renameError = 'Name already exists');
                   return;
                 }
-                Navigator.pop(ctx, val);
+                Navigator.pop(ctx, (name: val, shares: shareCount));
               },
               child: const Text('Save'),
             ),
@@ -2091,9 +2178,16 @@ class _TripFormDialogState extends State<TripFormDialog> {
       ),
     );
     controller.dispose();
-    if (renamed != null && mounted) {
+    if (result != null && mounted) {
       setState(() {
-        _participants[index] = renamed;
+        _participants[index] = result.name;
+        _participantShares.remove(oldName);
+        _participantShares[result.name] = result.shares;
+        final totalShares = _participants.fold<int>(
+          0,
+          (sum, m) => sum + (_participantShares[m] ?? 1),
+        );
+        _peopleController.text = totalShares.toString();
       });
     }
   }
@@ -2120,7 +2214,8 @@ class _TripFormDialogState extends State<TripFormDialog> {
       id: widget.existing?.id,
       name: name,
       peopleCount: people,
-      participants: Trip.normalizeParticipants(_participants, people),
+      participants: _participants,
+      participantShares: _participantShares,
       startDate: _startDate,
       endDate: _endDate,
       isSettled: widget.existing?.isSettled ?? false,
@@ -2185,7 +2280,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
             ),
             const SizedBox(height: 12),
             Text(
-              'Members (tap to rename)',
+              'Members (tap to rename or cover 2+)',
               style: TextStyle(
                 color: AppTheme.getTextMuted(context),
                 fontSize: 12,
@@ -2196,9 +2291,12 @@ class _TripFormDialogState extends State<TripFormDialog> {
               spacing: 6,
               runSpacing: 6,
               children: _participants.asMap().entries.map((entry) {
+                final shares = _participantShares[entry.value] ?? 1;
+                final labelText =
+                    shares > 1 ? '${entry.value} (${shares}x)' : entry.value;
                 return ActionChip(
                   label: Text(
-                    entry.value,
+                    labelText,
                     style: const TextStyle(fontSize: 12),
                   ),
                   avatar: Icon(
@@ -2241,10 +2339,15 @@ class _TripFormDialogState extends State<TripFormDialog> {
 
 class _TripMembersDialog extends StatefulWidget {
   final List<String> participants;
-  final Future<void> Function(List<String> updated) onSaved;
+  final Map<String, int> participantShares;
+  final Future<void> Function(
+    List<String> updated,
+    Map<String, int> updatedShares,
+  ) onSaved;
 
   const _TripMembersDialog({
     required this.participants,
+    required this.participantShares,
     required this.onSaved,
   });
 
@@ -2254,6 +2357,7 @@ class _TripMembersDialog extends StatefulWidget {
 
 class _TripMembersDialogState extends State<_TripMembersDialog> {
   late final List<TextEditingController> _controllers;
+  late final List<int> _shares;
   String? _error;
   bool _isSaving = false;
 
@@ -2262,6 +2366,9 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     super.initState();
     _controllers = widget.participants
         .map((name) => TextEditingController(text: name))
+        .toList();
+    _shares = widget.participants
+        .map((name) => widget.participantShares[name] ?? 1)
         .toList();
   }
 
@@ -2284,6 +2391,7 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     }
     setState(() {
       _controllers.add(TextEditingController(text: candidate));
+      _shares.add(1);
     });
   }
 
@@ -2291,6 +2399,7 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     if (_controllers.length <= 1 || index == 0) return;
     setState(() {
       final removed = _controllers.removeAt(index);
+      _shares.removeAt(index);
       removed.dispose();
     });
   }
@@ -2309,16 +2418,20 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
         return;
       }
     }
+    final nextShares = <String, int>{
+      for (var i = 0; i < names.length; i++) names[i]: _shares[i],
+    };
     setState(() {
       _error = null;
       _isSaving = true;
     });
-    await widget.onSaved(names);
+    await widget.onSaved(names, nextShares);
     if (mounted) Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
+    final totalShares = _shares.fold<int>(0, (a, b) => a + b);
     return AlertDialog(
       backgroundColor: AppTheme.getCardColor(context),
       title: const Text('Trip Members'),
@@ -2327,8 +2440,17 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              'Adjust 1x/2x if one person covers extra shares.',
+              style: TextStyle(
+                color: AppTheme.getTextMuted(context),
+                fontSize: 11,
+              ),
+            ),
+            const SizedBox(height: 10),
             ..._controllers.asMap().entries.map((entry) {
               final idx = entry.key;
+              final weight = _shares[idx];
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Row(
@@ -2337,9 +2459,64 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
                       child: TextField(
                         controller: entry.value,
                         decoration: InputDecoration(
-                          labelText: idx == 0 ? 'You (Member 1)' : 'Member ${idx + 1}',
+                          labelText:
+                              idx == 0 ? 'You (Member 1)' : 'Member ${idx + 1}',
                           isDense: true,
                         ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.getBgColor(context),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: weight > 1
+                              ? AppTheme.primaryBlue
+                              : AppTheme.getBorderColor(context),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.remove, size: 14),
+                            tooltip: 'Decrease shares',
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.all(2),
+                            constraints: const BoxConstraints(),
+                            onPressed: weight > 1
+                                ? () => setState(() => _shares[idx]--)
+                                : null,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(
+                              '${weight}x',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: weight > 1
+                                    ? AppTheme.primaryBlue
+                                    : AppTheme.getTextMain(context),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.add, size: 14),
+                            tooltip: 'Increase shares',
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.all(2),
+                            constraints: const BoxConstraints(),
+                            onPressed: weight < 20
+                                ? () => setState(() => _shares[idx]++)
+                                : null,
+                          ),
+                        ],
                       ),
                     ),
                     if (idx > 0 && _controllers.length > 1)
@@ -2350,16 +2527,30 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
                           size: 20,
                         ),
                         tooltip: 'Remove member',
+                        visualDensity: VisualDensity.compact,
                         onPressed: () => _removeMember(idx),
                       ),
                   ],
                 ),
               );
             }),
-            TextButton.icon(
-              onPressed: _addMember,
-              icon: const Icon(Icons.person_add_alt_1, size: 18),
-              label: const Text('Add Member'),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                TextButton.icon(
+                  onPressed: _addMember,
+                  icon: const Icon(Icons.person_add_alt_1, size: 18),
+                  label: const Text('Add Member'),
+                ),
+                Text(
+                  '$totalShares ${totalShares == 1 ? 'share' : 'shares'} total',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.getTextMuted(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
             if (_error != null) ...[
               const SizedBox(height: 6),

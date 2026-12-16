@@ -28,7 +28,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -67,6 +67,7 @@ CREATE TABLE expenses (
 
     await _createReportTables(db);
     await _createTripTables(db);
+    await _createIncomeTable(db);
 
     // Insert default categories matching the images
     final defaultCategories = [
@@ -97,6 +98,27 @@ CREATE TABLE expenses (
     if (oldVersion < 4) {
       await _upgradeToV4(db);
     }
+    if (oldVersion < 5) {
+      await _upgradeToV5(db);
+    }
+  }
+
+  Future<void> _upgradeToV5(Database db) async {
+    final tripCols = await db.rawQuery('PRAGMA table_info(trips)');
+    if (!tripCols.any((c) => c['name'] == 'participantShares')) {
+      await db.execute('ALTER TABLE trips ADD COLUMN participantShares TEXT');
+    }
+    await _createIncomeTable(db);
+  }
+
+  Future<void> _createIncomeTable(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS monthly_incomes (
+  monthKey TEXT PRIMARY KEY,
+  amount REAL NOT NULL,
+  updatedAt TEXT NOT NULL
+)
+''');
   }
 
   Future<void> _upgradeToV4(Database db) async {
@@ -126,6 +148,7 @@ CREATE TABLE IF NOT EXISTS trips (
   name TEXT NOT NULL,
   peopleCount INTEGER NOT NULL DEFAULT 1,
   participants TEXT,
+  participantShares TEXT,
   startDate TEXT NOT NULL,
   endDate TEXT,
   isSettled INTEGER NOT NULL DEFAULT 0,
@@ -562,6 +585,52 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     );
   }
 
+  // Monthly Income CRUD
+  Future<MonthlyIncome?> readMonthlyIncome(String monthKey) async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'monthly_incomes',
+      where: 'monthKey = ?',
+      whereArgs: [monthKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return MonthlyIncome.fromMap(rows.first);
+  }
+
+  Future<List<MonthlyIncome>> readAllMonthlyIncomes() async {
+    final db = await instance.database;
+    final rows = await db.query('monthly_incomes', orderBy: 'monthKey DESC');
+    return rows.map(MonthlyIncome.fromMap).toList();
+  }
+
+  Future<MonthlyIncome> upsertMonthlyIncome(
+    String monthKey,
+    double amount,
+  ) async {
+    final db = await instance.database;
+    final record = MonthlyIncome(
+      monthKey: monthKey,
+      amount: double.parse(amount.toStringAsFixed(2)),
+      updatedAt: DateTime.now(),
+    );
+    await db.insert(
+      'monthly_incomes',
+      record.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return record;
+  }
+
+  Future<int> deleteMonthlyIncome(String monthKey) async {
+    final db = await instance.database;
+    return await db.delete(
+      'monthly_incomes',
+      where: 'monthKey = ?',
+      whereArgs: [monthKey],
+    );
+  }
+
   Future<ExpenseCategory> ensureTripCategory() async {
     final categories = await readAllCategories();
     for (final cat in categories) {
@@ -609,11 +678,13 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     required List<CategoryReportStat> categoryReportStats,
     required List<Trip> trips,
     required List<TripExpense> tripExpenses,
+    List<MonthlyIncome> monthlyIncomes = const [],
     required bool replaceExisting,
   }) async {
     final db = await instance.database;
     await db.transaction((txn) async {
       if (replaceExisting) {
+        await txn.delete('monthly_incomes');
         await txn.delete('trip_expenses');
         await txn.delete('trips');
         await txn.delete('expenses');
@@ -638,6 +709,13 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
         }
         for (final tripExp in tripExpenses) {
           await txn.insert('trip_expenses', tripExp.toMap());
+        }
+        for (final income in monthlyIncomes) {
+          await txn.insert(
+            'monthly_incomes',
+            income.toMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
         }
         return;
       }
@@ -794,6 +872,24 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
             ).toMap()
               ..remove('id'),
           );
+        }
+      }
+
+      if (monthlyIncomes.isNotEmpty) {
+        final existingIncomes = (await txn.query('monthly_incomes'))
+            .map(MonthlyIncome.fromMap)
+            .toList();
+        final existingMonthKeys = {
+          for (final i in existingIncomes) i.monthKey,
+        };
+        for (final income in monthlyIncomes) {
+          if (existingMonthKeys.add(income.monthKey)) {
+            await txn.insert(
+              'monthly_incomes',
+              income.toMap(),
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
         }
       }
     });

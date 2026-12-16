@@ -31,6 +31,7 @@ class ParsedBackup {
   final List<CategoryReportStat> categoryReportStats;
   final List<Trip> trips;
   final List<TripExpense> tripExpenses;
+  final List<MonthlyIncome> monthlyIncomes;
   final Map<String, dynamic> preferences;
   final List<ExportedFileBackup> exportedFiles;
 
@@ -43,6 +44,7 @@ class ParsedBackup {
     required this.categoryReportStats,
     required this.trips,
     required this.tripExpenses,
+    this.monthlyIncomes = const [],
     required this.preferences,
     required this.exportedFiles,
   });
@@ -61,6 +63,7 @@ class BackupService {
     final categoryStats = await db.readAllCategoryStats();
     final trips = await db.readAllTrips();
     final tripExpenses = await db.readAllTripExpenses();
+    final monthlyIncomes = await db.readAllMonthlyIncomes();
 
     final prefs = await SharedPreferences.getInstance();
     final preferences = <String, dynamic>{
@@ -97,6 +100,7 @@ class BackupService {
       'categoryReportStats': categoryStats.map((st) => st.toMap()).toList(),
       'trips': trips.map((t) => t.toMap()).toList(),
       'tripExpenses': tripExpenses.map((te) => te.toMap()).toList(),
+      'monthlyIncomes': monthlyIncomes.map((i) => i.toMap()).toList(),
       'preferences': preferences,
       'exportedFiles': exportedFiles,
     };
@@ -180,6 +184,8 @@ class BackupService {
     final trips = readList('trips').map(Trip.fromMap).toList();
     final tripExpenses =
         readList('tripExpenses').map(TripExpense.fromMap).toList();
+    final monthlyIncomes =
+        readList('monthlyIncomes').map(MonthlyIncome.fromMap).toList();
 
     final prefsRaw = decoded['preferences'];
     final preferences = prefsRaw is Map
@@ -207,6 +213,7 @@ class BackupService {
       categoryReportStats: categoryReportStats,
       trips: trips,
       tripExpenses: tripExpenses,
+      monthlyIncomes: monthlyIncomes,
       preferences: preferences,
       exportedFiles: exportedFiles,
     );
@@ -225,6 +232,7 @@ class BackupService {
       categoryReportStats: backup.categoryReportStats,
       trips: backup.trips,
       tripExpenses: backup.tripExpenses,
+      monthlyIncomes: backup.monthlyIncomes,
       replaceExisting: replace,
     );
 

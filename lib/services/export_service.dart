@@ -30,6 +30,11 @@ class ExportService {
   static const String categorySummarySheetName = 'Category Summary';
   static const String pendingBudgetReviewKey = 'pendingBudgetReviewMonth';
   static const String dismissedBudgetReviewKey = 'dismissedBudgetReviewMonth';
+  static const String pendingIncomePromptKey = 'pendingMonthlyIncomeMonth';
+  static const String dismissedIncomePromptKey = 'dismissedMonthlyIncomeMonth';
+
+  static String monthKeyFor(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}';
 
   static const List<int> _fallbackPalette = [
     0xFF00C458,
@@ -110,12 +115,15 @@ class ExportService {
     }
 
     if (exportedAny) {
-      final currentMonthKey =
-          '${now.year}-${now.month.toString().padLeft(2, '0')}';
+      final currentMonthKey = monthKeyFor(now);
       final prefs = await SharedPreferences.getInstance();
       final dismissedMonth = prefs.getString(dismissedBudgetReviewKey);
       if (dismissedMonth != currentMonthKey) {
         await prefs.setString(pendingBudgetReviewKey, currentMonthKey);
+      }
+      final dismissedIncomeMonth = prefs.getString(dismissedIncomePromptKey);
+      if (dismissedIncomeMonth != currentMonthKey) {
+        await prefs.setString(pendingIncomePromptKey, currentMonthKey);
       }
     }
 
