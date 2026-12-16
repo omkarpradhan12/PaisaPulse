@@ -14,6 +14,7 @@ import '../services/backup_service.dart';
 import '../services/export_service.dart';
 import '../main.dart';
 import '../widgets/expense_editor_dialog.dart';
+import '../widgets/interactive_pie_chart.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -36,6 +37,9 @@ class ExportedReport {
 }
 
 class DashboardScreen extends StatefulWidget {
+  @visibleForTesting
+  static bool suppressAutoIncomeDialogInTests = false;
+
   final VoidCallback? onViewAllPressed;
   final VoidCallback? onDataRestored;
 
@@ -65,6 +69,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   bool _showAllReportTransactions = false;
   String? _pendingBudgetReviewMonth;
   List<CategoryBudgetSuggestion> _budgetSuggestions = [];
+  MonthlyIncome? _currentMonthIncome;
+  MonthlyIncome? _loadedReportIncome;
+  bool _trendCumulative = false;
+  bool _didCheckIncomePrompt = false;
+  bool _isIncomeDialogOpen = false;
 
   bool get _isViewingReport => _selectedExportedReport != null && _loadedReportData != null;
   double get _activeTotalExpenses => _isViewingReport ? _loadedReportData!.totalAmount : _totalExpenses;
@@ -73,6 +82,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   Map<int, double> get _activeCategoryTotals => _isViewingReport ? _loadedReportData!.categoryTotals : _categoryTotals;
   List<ExpenseCategory> get _activeCategories => _isViewingReport ? _loadedReportData!.categories : _categories;
   List<ExpenseItem> get _activeAllExpenses => _isViewingReport ? _loadedReportData!.expenses : _allLiveExpenses;
+  double? get _activeMonthlyIncome => _isViewingReport ? _loadedReportIncome?.amount : _currentMonthIncome?.amount;
   List<ExpenseItem> get _activeRecentExpenses => _isViewingReport
       ? (_showAllReportTransactions ? _loadedReportData!.expenses : _loadedReportData!.expenses.take(4).toList())
       : _recentExpenses;
@@ -82,7 +92,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadPreferences();
-    _loadData();
+    _loadData().then((_) => _maybePromptForMonthlyIncome());
     _loadPendingBudgetReview();
   }
 
@@ -97,10 +107,13 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     if (state == AppLifecycleState.resumed && !DatabaseHelper.isTestMode) {
       ExportService.checkAndExportPreviousMonth().then((exported) {
         if (mounted) {
-          _loadData();
-          if (exported) {
-            _loadPendingBudgetReview();
-          }
+          _loadData().then((_) {
+            if (exported) {
+              _didCheckIncomePrompt = false;
+              _maybePromptForMonthlyIncome();
+              _loadPendingBudgetReview();
+            }
+          });
         }
       }).catchError((_) {});
     }
@@ -174,6 +187,9 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   Future<void> _loadData() async {
     final expenses = await _dbHelper.readAllExpenses();
     final categories = await _dbHelper.readAllCategories();
+    final currentIncome = await _dbHelper.readMonthlyIncome(
+      ExportService.monthKeyFor(DateTime.now()),
+    );
 
     double total = 0;
     Map<int, double> totalsByCat = {};
@@ -182,6 +198,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       totalsByCat[exp.categoryId] = (totalsByCat[exp.categoryId] ?? 0) + exp.amount;
     }
 
+    if (!mounted) return;
     setState(() {
       _categories = categories;
       _allLiveExpenses = expenses;
@@ -189,8 +206,99 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       _totalExpenses = total;
       _transactionCount = expenses.length;
       _categoryTotals = totalsByCat;
+      _currentMonthIncome = currentIncome;
     });
     await _loadExportedReports();
+  }
+
+  Future<void> _maybePromptForMonthlyIncome() async {
+    if (_didCheckIncomePrompt ||
+        _isIncomeDialogOpen ||
+        _isViewingReport ||
+        DashboardScreen.suppressAutoIncomeDialogInTests) {
+      return;
+    }
+    _didCheckIncomePrompt = true;
+
+    final now = DateTime.now();
+    final monthKey = ExportService.monthKeyFor(now);
+    final existing = await _dbHelper.readMonthlyIncome(monthKey);
+    if (existing != null) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final dismissed = prefs.getString(ExportService.dismissedIncomePromptKey);
+    if (dismissed == monthKey) return;
+
+    final isFirstOfMonth = now.day == 1;
+    final hasRolledOver =
+        prefs.getString(ExportService.pendingIncomePromptKey) == monthKey;
+    if (!isFirstOfMonth && !hasRolledOver) return;
+
+    _openMonthlyIncomeDialog(isAutoPrompt: true);
+  }
+
+  Future<void> _openMonthlyIncomeDialog({bool isAutoPrompt = false}) async {
+    if (_isIncomeDialogOpen || !mounted) return;
+    _isIncomeDialogOpen = true;
+    final now = DateTime.now();
+    final monthKey = ExportService.monthKeyFor(now);
+    final monthLabel = DateFormat('MMMM yyyy').format(now);
+    final currentAmount = _currentMonthIncome?.amount;
+
+    try {
+      await showDialog(
+        context: context,
+        builder: (context) => _MonthlyIncomeDialog(
+          monthLabel: monthLabel,
+          currentIncome: currentAmount,
+          isAutoPrompt: isAutoPrompt,
+          formatCurrency: _formatCurrency,
+          onSaved: (double nextAmount) async {
+            final saved = await _dbHelper.upsertMonthlyIncome(
+              monthKey,
+              nextAmount,
+            );
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.remove(ExportService.pendingIncomePromptKey);
+            await prefs.setString(
+              ExportService.dismissedIncomePromptKey,
+              monthKey,
+            );
+            if (!mounted) return;
+            setState(() => _currentMonthIncome = saved);
+            ScaffoldMessenger.of(this.context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Income for $monthLabel set to ${_formatCurrency(saved.amount)}',
+                ),
+                backgroundColor: AppTheme.primaryGreen,
+              ),
+            );
+          },
+          onSkipped: () async {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.remove(ExportService.pendingIncomePromptKey);
+            await prefs.setString(
+              ExportService.dismissedIncomePromptKey,
+              monthKey,
+            );
+          },
+          onCleared: () async {
+            await _dbHelper.deleteMonthlyIncome(monthKey);
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.remove(ExportService.pendingIncomePromptKey);
+            await prefs.setString(
+              ExportService.dismissedIncomePromptKey,
+              monthKey,
+            );
+            if (!mounted) return;
+            setState(() => _currentMonthIncome = null);
+          },
+        ),
+      );
+    } finally {
+      _isIncomeDialogOpen = false;
+    }
   }
 
   Future<void> _loadExportedReports() async {
@@ -317,6 +425,18 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         return;
       }
 
+      MonthlyIncome? reportIncome;
+      final match = RegExp(r'(\d{4})[_-](\d{2})').firstMatch(report.fileName);
+      if (match != null) {
+        final year = int.tryParse(match.group(1)!);
+        final month = int.tryParse(match.group(2)!);
+        if (year != null && month != null && month >= 1 && month <= 12) {
+          reportIncome = await _dbHelper.readMonthlyIncome(
+            ExportService.monthKeyFor(DateTime(year, month, 1)),
+          );
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _selectedExportedReport = ExportedReport(
@@ -327,6 +447,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           totalAmount: parsed.totalAmount,
         );
         _loadedReportData = parsed;
+        _loadedReportIncome = reportIncome;
         _showAllReportTransactions = false;
       });
 
@@ -352,6 +473,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     setState(() {
       _selectedExportedReport = null;
       _loadedReportData = null;
+      _loadedReportIncome = null;
       _showAllReportTransactions = false;
     });
   }
@@ -1130,7 +1252,9 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   Expanded(child: _buildSummaryCard('Avg. Expense', _formatCurrency(_activeAvgExpense), const Color(0xFF8E24AA), Icons.show_chart)),
                 ],
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 14),
+              _buildMonthlyIncomeCard(),
+              const SizedBox(height: 20),
 
               // Chart Section
               Row(
@@ -1418,34 +1542,208 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     };
   }
 
-  Widget _buildPieChart() {
-    return SizedBox(
-      height: 200,
-      child: Stack(
-        alignment: Alignment.center,
+  Widget _buildMonthlyIncomeCard() {
+    final income = _activeMonthlyIncome;
+    if (income == null || income <= 0) {
+      if (_isViewingReport) return const SizedBox.shrink();
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppTheme.getCardColor(context),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppTheme.getBorderColor(context)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppTheme.primaryGreen.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.savings_outlined,
+                color: AppTheme.primaryGreen,
+                size: 18,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Monthly Income',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    'Set income for ${DateFormat('MMM yyyy').format(DateTime.now())} to track savings dip',
+                    style: TextStyle(
+                      color: AppTheme.getTextMuted(context),
+                      fontSize: 11,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: _openMonthlyIncomeDialog,
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(
+                  color: AppTheme.primaryGreen.withValues(alpha: 0.6),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text(
+                'Set Income',
+                style: TextStyle(color: AppTheme.primaryGreen, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final spent = _activeTotalExpenses;
+    final remaining = income - spent;
+    final isOver = remaining < 0;
+    final ratio = (spent / income).clamp(0.0, 1.0);
+    final pct = (spent / income) * 100;
+    final statusColor = isOver
+        ? AppTheme.primaryRed
+        : (pct >= 85 ? AppTheme.primaryYellow : AppTheme.primaryGreen);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isOver
+              ? AppTheme.primaryRed.withValues(alpha: 0.55)
+              : AppTheme.getBorderColor(context),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          PieChart(
-            PieChartData(
-              sectionsSpace: 0,
-              centerSpaceRadius: 40,
-              sections: _buildChartSections(),
+          Row(
+            children: [
+              Icon(
+                isOver ? Icons.warning_amber_rounded : Icons.savings_outlined,
+                color: statusColor,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Income: ${_formatCurrency(income)}',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              if (!_isViewingReport)
+                InkWell(
+                  onTap: _openMonthlyIncomeDialog,
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.primaryGreen.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.add_circle_outline,
+                          size: 13,
+                          color: AppTheme.primaryGreen,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Add / Edit',
+                          style: TextStyle(
+                            color: AppTheme.primaryGreen,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: ratio,
+              minHeight: 6,
+              backgroundColor: AppTheme.getBgColor(context),
+              valueColor: AlwaysStoppedAnimation<Color>(statusColor),
             ),
           ),
-          Column(
-            mainAxisSize: MainAxisSize.min,
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                _formatCurrency(_activeTotalExpenses),
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                '${pct.toStringAsFixed(0)}% spent (${_formatCurrency(spent)})',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(context),
+                  fontSize: 11,
+                ),
               ),
               Text(
-                'Total',
-                style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12),
+                isOver
+                    ? 'Savings dip: ${_formatCurrency(-remaining)}'
+                    : 'Left: ${_formatCurrency(remaining)}',
+                style: TextStyle(
+                  color: statusColor,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ],
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildPieChart() {
+    final slices = _activeCategoryTotals.entries.map((entry) {
+      final cat = _resolveCategory(entry.key);
+      final pct = _activeTotalExpenses > 0
+          ? ((entry.value / _activeTotalExpenses) * 100).toStringAsFixed(1)
+          : '0.0';
+      return InteractivePieSlice(
+        label: cat.name,
+        value: entry.value,
+        color: cat.color,
+        formattedAmount: _formatCurrency(entry.value),
+        percentageLabel: '$pct%',
+      );
+    }).toList();
+
+    return InteractivePieChart(
+      slices: slices,
+      centerTopText: _formatCurrency(_activeTotalExpenses),
+      centerBottomText: 'Total',
+      height: 205,
+      centerSpaceRadius: 42,
+      sectionRadius: 50,
     );
   }
 
@@ -1488,6 +1786,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         border: Border.all(color: AppTheme.getBorderColor(context)),
       ),
       child: BarChart(
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
         BarChartData(
           alignment: BarChartAlignment.spaceAround,
           maxY: maxY,
@@ -1587,172 +1887,392 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   }
 
   Widget _buildDailyTrendChart() {
-    final totalsByDay = <DateTime, double>{};
+    final amountsByDay = <DateTime, double>{};
+    final countsByDay = <DateTime, int>{};
+    final catTotalsByDay = <DateTime, Map<int, double>>{};
+
     for (final exp in _activeAllExpenses) {
       final day = DateTime(exp.date.year, exp.date.month, exp.date.day);
-      totalsByDay[day] = (totalsByDay[day] ?? 0) + exp.amount;
+      amountsByDay[day] = (amountsByDay[day] ?? 0) + exp.amount;
+      countsByDay[day] = (countsByDay[day] ?? 0) + 1;
+      final dayCats = catTotalsByDay.putIfAbsent(day, () => {});
+      dayCats[exp.categoryId] = (dayCats[exp.categoryId] ?? 0) + exp.amount;
     }
 
-    final dailyEntries = totalsByDay.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    if (dailyEntries.isEmpty) {
+    if (amountsByDay.isEmpty) {
       return const SizedBox.shrink();
     }
 
-    final maxAmount = dailyEntries
-        .map((e) => e.value)
+    final sortedDays = amountsByDay.keys.toList()..sort();
+    var firstDay = sortedDays.first;
+    var lastDay = sortedDays.last;
+    if (!_isViewingReport) {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      if (today.year == lastDay.year &&
+          today.month == lastDay.month &&
+          today.isAfter(lastDay)) {
+        lastDay = today;
+      }
+    }
+    if (lastDay.difference(firstDay).inDays > 90) {
+      firstDay = lastDay.subtract(const Duration(days: 90));
+    }
+
+    final points = <({
+      DateTime day,
+      double daily,
+      double cumulative,
+      int txCount,
+      String? topCategory,
+    })>[];
+
+    double runningTotal = 0;
+    for (var d = firstDay;
+        !d.isAfter(lastDay);
+        d = DateTime(d.year, d.month, d.day + 1)) {
+      final amt = amountsByDay[d] ?? 0.0;
+      runningTotal += amt;
+      final dayCats = catTotalsByDay[d];
+      String? topCat;
+      if (dayCats != null && dayCats.isNotEmpty) {
+        final topEntry =
+            dayCats.entries.reduce((a, b) => a.value >= b.value ? a : b);
+        topCat = _resolveCategory(topEntry.key).name;
+      }
+      points.add((
+        day: d,
+        daily: amt,
+        cumulative: runningTotal,
+        txCount: countsByDay[d] ?? 0,
+        topCategory: topCat,
+      ));
+    }
+
+    final peakPoint =
+        points.reduce((a, b) => a.daily >= b.daily ? a : b);
+    final avgPerDay = runningTotal / points.length;
+    final income = _activeMonthlyIncome;
+    final hasIncome = income != null && income > 0;
+
+    final seriesMax = points
+        .map((p) => _trendCumulative ? p.cumulative : p.daily)
         .reduce((a, b) => a > b ? a : b);
-    final maxY = maxAmount <= 0 ? 100.0 : maxAmount * 1.2;
-    final spots = dailyEntries
+    final refLineMax = (_trendCumulative && hasIncome) ? income : 0.0;
+    final rawMaxY = seriesMax > refLineMax ? seriesMax : refLineMax;
+    final maxY = rawMaxY <= 0 ? 100.0 : rawMaxY * 1.2;
+
+    final spots = points
         .asMap()
         .entries
-        .map((e) => FlSpot(e.key.toDouble(), e.value.value))
+        .map(
+          (e) => FlSpot(
+            e.key.toDouble(),
+            _trendCumulative ? e.value.cumulative : e.value.daily,
+          ),
+        )
         .toList();
 
-    final labelStep = dailyEntries.length <= 4
-        ? 1
-        : (dailyEntries.length / 4).ceil();
+    final labelStep =
+        points.length <= 4 ? 1 : (points.length / 4).ceil();
+
+    final lineColor = _trendCumulative && hasIncome && runningTotal > income
+        ? AppTheme.primaryRed
+        : AppTheme.primaryGreen;
 
     return Container(
-      height: 220,
-      padding: const EdgeInsets.fromLTRB(8, 16, 16, 8),
+      padding: const EdgeInsets.fromLTRB(10, 12, 14, 10),
       decoration: BoxDecoration(
         color: AppTheme.getCardColor(context),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppTheme.getBorderColor(context)),
       ),
-      child: LineChart(
-        LineChartData(
-          minX: dailyEntries.length == 1 ? -0.5 : 0,
-          maxX: dailyEntries.length == 1 ? 0.5 : (dailyEntries.length - 1).toDouble(),
-          minY: 0,
-          maxY: maxY,
-          gridData: FlGridData(
-            show: true,
-            drawVerticalLine: false,
-            getDrawingHorizontalLine: (_) => FlLine(
-              color: AppTheme.getBorderColor(context),
-              strokeWidth: 1,
-            ),
-          ),
-          borderData: FlBorderData(show: false),
-          lineTouchData: LineTouchData(
-            enabled: true,
-            touchTooltipData: LineTouchTooltipData(
-              getTooltipColor: (_) => AppTheme.getCardColor(context),
-              tooltipBorder: BorderSide(color: AppTheme.getBorderColor(context)),
-              getTooltipItems: (touchedSpots) {
-                return touchedSpots.map((spot) {
-                  final idx = spot.x.round();
-                  if (idx < 0 || idx >= dailyEntries.length) return null;
-                  final dateLabel = DateFormat('dd MMM').format(dailyEntries[idx].key);
-                  return LineTooltipItem(
-                    '$dateLabel\n${_formatCurrency(spot.y)}',
-                    TextStyle(
-                      color: AppTheme.getTextMain(context),
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    _buildTrendStatChip(
+                      'Avg ${_formatCompactCurrency(avgPerDay)}/day',
+                      AppTheme.primaryBlue,
                     ),
-                  );
-                }).toList();
-              },
-            ),
-          ),
-          titlesData: FlTitlesData(
-            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-            leftTitles: AxisTitles(
-              sideTitles: SideTitles(
-                showTitles: true,
-                reservedSize: 48,
-                getTitlesWidget: (value, meta) {
-                  if (value == meta.max) return const SizedBox.shrink();
-                  return SideTitleWidget(
-                    meta: meta,
-                    child: Text(
-                      _formatCompactCurrency(value),
-                      style: TextStyle(
-                        color: AppTheme.getTextMuted(context),
-                        fontSize: 10,
-                      ),
+                    _buildTrendStatChip(
+                      'Peak ${_formatCompactCurrency(peakPoint.daily)} (${DateFormat('d MMM').format(peakPoint.day)})',
+                      AppTheme.primaryYellow,
                     ),
-                  );
-                },
-              ),
-            ),
-            bottomTitles: AxisTitles(
-              sideTitles: SideTitles(
-                showTitles: true,
-                reservedSize: 28,
-                interval: 1,
-                getTitlesWidget: (value, meta) {
-                  if (value != value.roundToDouble()) {
-                    return const SizedBox.shrink();
-                  }
-                  final idx = value.toInt();
-                  if (idx < 0 || idx >= dailyEntries.length) {
-                    return const SizedBox.shrink();
-                  }
-                  final isEdge = idx == 0 || idx == dailyEntries.length - 1;
-                  final tooCloseToEnd = dailyEntries.length > 2 &&
-                      !isEdge &&
-                      (dailyEntries.length - 1 - idx) < (labelStep / 2);
-                  if ((!isEdge && idx % labelStep != 0) || tooCloseToEnd) {
-                    return const SizedBox.shrink();
-                  }
-                  return SideTitleWidget(
-                    meta: meta,
-                    space: 6,
-                    child: Text(
-                      DateFormat('d MMM').format(dailyEntries[idx].key),
-                      style: TextStyle(
-                        color: AppTheme.getTextMuted(context),
-                        fontSize: 10,
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-          lineBarsData: [
-            LineChartBarData(
-              spots: spots,
-              isCurved: dailyEntries.length > 2,
-              preventCurveOverShooting: true,
-              color: AppTheme.primaryGreen,
-              barWidth: 3,
-              isStrokeCapRound: true,
-              dotData: const FlDotData(show: true),
-              belowBarData: BarAreaData(
-                show: true,
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    AppTheme.primaryGreen.withValues(alpha: 0.28),
-                    AppTheme.primaryGreen.withValues(alpha: 0.0),
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildTrendModePill(
+                      'Daily',
+                      !_trendCumulative,
+                      () => setState(() => _trendCumulative = false),
+                    ),
+                    _buildTrendModePill(
+                      'Cumulative',
+                      _trendCumulative,
+                      () => setState(() => _trendCumulative = true),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 195,
+            child: LineChart(
+              duration: const Duration(milliseconds: 380),
+              curve: Curves.easeOutCubic,
+              LineChartData(
+                minX: points.length == 1 ? -0.5 : 0,
+                maxX: points.length == 1
+                    ? 0.5
+                    : (points.length - 1).toDouble(),
+                minY: 0,
+                maxY: maxY,
+                gridData: FlGridData(
+                  show: true,
+                  drawVerticalLine: false,
+                  getDrawingHorizontalLine: (_) => FlLine(
+                    color: AppTheme.getBorderColor(context),
+                    strokeWidth: 1,
+                  ),
+                ),
+                borderData: FlBorderData(show: false),
+                extraLinesData: ExtraLinesData(
+                  horizontalLines: [
+                    if (_trendCumulative && hasIncome)
+                      HorizontalLine(
+                        y: income,
+                        color: AppTheme.primaryRed.withValues(alpha: 0.8),
+                        strokeWidth: 1.5,
+                        dashArray: const [6, 4],
+                        label: HorizontalLineLabel(
+                          show: true,
+                          alignment: Alignment.topRight,
+                          padding: const EdgeInsets.only(right: 4, bottom: 2),
+                          style: const TextStyle(
+                            color: AppTheme.primaryRed,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          labelResolver: (_) =>
+                              'Income ${_formatCompactCurrency(income)}',
+                        ),
+                      )
+                    else if (!_trendCumulative && avgPerDay > 0)
+                      HorizontalLine(
+                        y: avgPerDay,
+                        color: AppTheme.primaryBlue.withValues(alpha: 0.65),
+                        strokeWidth: 1.2,
+                        dashArray: const [4, 4],
+                        label: HorizontalLineLabel(
+                          show: true,
+                          alignment: Alignment.topRight,
+                          padding: const EdgeInsets.only(right: 4, bottom: 2),
+                          style: const TextStyle(
+                            color: AppTheme.primaryBlue,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          labelResolver: (_) =>
+                              'Avg ${_formatCompactCurrency(avgPerDay)}',
+                        ),
+                      ),
+                  ],
+                ),
+                lineTouchData: LineTouchData(
+                  enabled: true,
+                  touchTooltipData: LineTouchTooltipData(
+                    getTooltipColor: (_) => AppTheme.getCardColor(context),
+                    tooltipBorder:
+                        BorderSide(color: AppTheme.getBorderColor(context)),
+                    getTooltipItems: (touchedSpots) {
+                      return touchedSpots.map((spot) {
+                        final idx = spot.x.round();
+                        if (idx < 0 || idx >= points.length) return null;
+                        final pt = points[idx];
+                        final dateLabel =
+                            DateFormat('EEE, d MMM').format(pt.day);
+                        final subLine = _trendCumulative
+                            ? (pt.txCount > 0
+                                ? '+${_formatCurrency(pt.daily)} (${pt.txCount} txn${pt.txCount == 1 ? '' : 's'})'
+                                : 'No spend on this day')
+                            : (pt.txCount > 0
+                                ? '${pt.txCount} txn${pt.txCount == 1 ? '' : 's'}${pt.topCategory != null ? ' · Top: ${pt.topCategory}' : ''}'
+                                : 'No transactions');
+                        return LineTooltipItem(
+                          '$dateLabel\n${_formatCurrency(spot.y)}\n$subLine',
+                          TextStyle(
+                            color: AppTheme.getTextMain(context),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 11,
+                          ),
+                        );
+                      }).toList();
+                    },
+                  ),
+                ),
+                titlesData: FlTitlesData(
+                  topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  leftTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      reservedSize: 48,
+                      getTitlesWidget: (value, meta) {
+                        if (value == meta.max) return const SizedBox.shrink();
+                        return SideTitleWidget(
+                          meta: meta,
+                          child: Text(
+                            _formatCompactCurrency(value),
+                            style: TextStyle(
+                              color: AppTheme.getTextMuted(context),
+                              fontSize: 10,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  bottomTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      reservedSize: 28,
+                      interval: 1,
+                      getTitlesWidget: (value, meta) {
+                        if (value != value.roundToDouble()) {
+                          return const SizedBox.shrink();
+                        }
+                        final idx = value.toInt();
+                        if (idx < 0 || idx >= points.length) {
+                          return const SizedBox.shrink();
+                        }
+                        final isEdge = idx == 0 || idx == points.length - 1;
+                        final tooCloseToEnd = points.length > 2 &&
+                            !isEdge &&
+                            (points.length - 1 - idx) < (labelStep / 2);
+                        if ((!isEdge && idx % labelStep != 0) ||
+                            tooCloseToEnd) {
+                          return const SizedBox.shrink();
+                        }
+                        return SideTitleWidget(
+                          meta: meta,
+                          space: 6,
+                          child: Text(
+                            DateFormat('d MMM').format(points[idx].day),
+                            style: TextStyle(
+                              color: AppTheme.getTextMuted(context),
+                              fontSize: 10,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                lineBarsData: [
+                  LineChartBarData(
+                    spots: spots,
+                    isCurved: points.length > 2,
+                    preventCurveOverShooting: true,
+                    color: lineColor,
+                    barWidth: 3,
+                    isStrokeCapRound: true,
+                    dotData: FlDotData(
+                      show: true,
+                      checkToShowDot: (spot, _) {
+                        final idx = spot.x.round();
+                        if (idx < 0 || idx >= points.length) return false;
+                        return points.length <= 12 || points[idx].txCount > 0;
+                      },
+                    ),
+                    belowBarData: BarAreaData(
+                      show: true,
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          lineColor.withValues(alpha: 0.28),
+                          lineColor.withValues(alpha: 0.0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTrendStatChip(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
   }
 
-  List<PieChartSectionData> _buildChartSections() {
-    return _activeCategoryTotals.entries.map((entry) {
-      final cat = _resolveCategory(entry.key);
-      return PieChartSectionData(
-        color: cat.color,
-        value: entry.value,
-        title: '${((entry.value / _activeTotalExpenses) * 100).toStringAsFixed(1)}%',
-        radius: 50,
-        titleStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white),
-      );
-    }).toList();
+  Widget _buildTrendModePill(
+    String label,
+    bool selected,
+    VoidCallback onTap,
+  ) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? AppTheme.primaryGreen.withValues(alpha: 0.18)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+            color: selected
+                ? AppTheme.primaryGreen
+                : AppTheme.getTextMuted(context),
+          ),
+        ),
+      ),
+    );
   }
 
   List<Widget> _buildLegend() {
@@ -2343,6 +2863,249 @@ class _MonthlyBudgetReviewDialogState extends State<_MonthlyBudgetReviewDialog> 
         ElevatedButton(
           onPressed: _isSaving ? null : _handleSave,
           child: const Text('Save Budgets'),
+        ),
+      ],
+    );
+  }
+}
+
+class _MonthlyIncomeDialog extends StatefulWidget {
+  final String monthLabel;
+  final double? currentIncome;
+  final bool isAutoPrompt;
+  final String Function(double) formatCurrency;
+  final Future<void> Function(double nextAmount) onSaved;
+  final Future<void> Function() onSkipped;
+  final Future<void> Function() onCleared;
+
+  const _MonthlyIncomeDialog({
+    required this.monthLabel,
+    required this.currentIncome,
+    required this.isAutoPrompt,
+    required this.formatCurrency,
+    required this.onSaved,
+    required this.onSkipped,
+    required this.onCleared,
+  });
+
+  @override
+  State<_MonthlyIncomeDialog> createState() => _MonthlyIncomeDialogState();
+}
+
+class _MonthlyIncomeDialogState extends State<_MonthlyIncomeDialog> {
+  late final TextEditingController _controller;
+  late bool _addMode;
+  String? _error;
+  bool _isSaving = false;
+
+  bool get _hasExisting =>
+      widget.currentIncome != null && widget.currentIncome! > 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _addMode = _hasExisting;
+    _controller = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double? _computeTargetAmount() {
+    final entered = double.tryParse(_controller.text.trim());
+    if (entered == null || entered <= 0) return null;
+    if (_hasExisting && _addMode) {
+      return widget.currentIncome! + entered;
+    }
+    return entered;
+  }
+
+  Future<void> _save() async {
+    if (_isSaving) return;
+    final target = _computeTargetAmount();
+    if (target == null || target <= 0) {
+      setState(() => _error = 'Enter a valid amount greater than 0');
+      return;
+    }
+    setState(() {
+      _error = null;
+      _isSaving = true;
+    });
+    await widget.onSaved(target);
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final previewTotal = _computeTargetAmount();
+
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: Text(
+        _hasExisting
+            ? 'Income · ${widget.monthLabel}'
+            : 'Set Income · ${widget.monthLabel}',
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _hasExisting
+                  ? 'Current total: ${widget.formatCurrency(widget.currentIncome!)}'
+                  : 'Enter this month\'s income to track your buffer or any dip into savings.',
+              style: TextStyle(
+                color: AppTheme.getTextMuted(context),
+                fontSize: 12,
+              ),
+            ),
+            if (_hasExisting) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() {
+                          _addMode = true;
+                          _error = null;
+                        }),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _addMode
+                                ? AppTheme.primaryGreen.withValues(alpha: 0.18)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '+ Add to Income',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  _addMode ? FontWeight.w600 : FontWeight.normal,
+                              color: _addMode
+                                  ? AppTheme.primaryGreen
+                                  : AppTheme.getTextMuted(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() {
+                          _addMode = false;
+                          _error = null;
+                          if (_controller.text.trim().isEmpty) {
+                            final cur = widget.currentIncome!;
+                            _controller.text = cur == cur.roundToDouble()
+                                ? cur.toInt().toString()
+                                : cur.toString();
+                          }
+                        }),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          decoration: BoxDecoration(
+                            color: !_addMode
+                                ? AppTheme.primaryGreen.withValues(alpha: 0.18)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Set New Total',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  !_addMode ? FontWeight.w600 : FontWeight.normal,
+                              color: !_addMode
+                                  ? AppTheme.primaryGreen
+                                  : AppTheme.getTextMuted(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                prefixText: '₹ ',
+                labelText: _hasExisting && _addMode
+                    ? 'Amount to add'
+                    : 'Monthly Income',
+                hintText: _hasExisting && _addMode ? 'e.g. 2500' : 'e.g. 10000',
+                errorText: _error,
+              ),
+            ),
+            if (_hasExisting && _addMode && previewTotal != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'New total: ${widget.formatCurrency(previewTotal)}',
+                style: const TextStyle(
+                  color: AppTheme.primaryGreen,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        if (_hasExisting)
+          TextButton(
+            onPressed: _isSaving
+                ? null
+                : () async {
+                    setState(() => _isSaving = true);
+                    await widget.onCleared();
+                    if (context.mounted) Navigator.pop(context);
+                  },
+            child: const Text(
+              'Clear',
+              style: TextStyle(color: AppTheme.primaryRed),
+            ),
+          ),
+        TextButton(
+          onPressed: _isSaving
+              ? null
+              : () async {
+                  if (widget.isAutoPrompt) {
+                    await widget.onSkipped();
+                  }
+                  if (context.mounted) Navigator.pop(context);
+                },
+          child: Text(
+            widget.isAutoPrompt ? 'Skip' : 'Cancel',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _save,
+          child: Text(_hasExisting ? 'Update' : 'Save Income'),
         ),
       ],
     );
