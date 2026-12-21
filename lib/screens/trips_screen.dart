@@ -1,9 +1,19 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../database/db_helper.dart';
 import '../models.dart';
+import '../services/receipt_storage_service.dart';
 import '../services/shortcut_service.dart';
 import '../theme.dart';
 import '../widgets/interactive_pie_chart.dart';
@@ -13,6 +23,72 @@ enum _TripDetailTab { transactions, balances, breakdown }
 const Color _tripPendingColor = Color(0xFFF59E0B);
 
 enum _TripChartMode { pie, bar }
+
+String buildTripUpiUri({
+  required String upiId,
+  required String payeeName,
+  required double amount,
+  required String tripName,
+}) {
+  return Uri(
+    scheme: 'upi',
+    host: 'pay',
+    queryParameters: {
+      'pa': upiId.trim(),
+      'pn': payeeName.trim(),
+      'am': amount.toStringAsFixed(2),
+      'cu': 'INR',
+      'tn': 'PaisaPulse - $tripName',
+    },
+  ).toString();
+}
+
+Future<void> _showReceiptPhotoViewer(
+  BuildContext context,
+  String storedPath,
+) async {
+  final file = await ReceiptStorageService.resolveReceiptFile(storedPath);
+  if (!context.mounted) return;
+  if (file == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Receipt image file was not found on this device.'),
+        backgroundColor: AppTheme.primaryRed,
+      ),
+    );
+    return;
+  }
+
+  await showDialog(
+    context: context,
+    builder: (ctx) => Dialog(
+      backgroundColor: Colors.black,
+      insetPadding: const EdgeInsets.all(16),
+      child: Stack(
+        children: [
+          InteractiveViewer(
+            minScale: 0.5,
+            maxScale: 4.0,
+            child: Center(
+              child: Image.file(file, fit: BoxFit.contain),
+            ),
+          ),
+          Positioned(
+            top: 8,
+            right: 8,
+            child: CircleAvatar(
+              backgroundColor: Colors.black54,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 String _formatTripCurrency(double amount) {
   final format = NumberFormat.currency(
@@ -116,6 +192,10 @@ class _TripsScreenState extends State<TripsScreen> {
       ),
     );
     if (confirmed != true || trip.id == null) return;
+    final tripExpenses = await _dbHelper.readTripExpenses(trip.id!);
+    for (final exp in tripExpenses) {
+      await ReceiptStorageService.deleteReceiptFile(exp.receiptImagePath);
+    }
     await _dbHelper.deleteTrip(trip.id!);
     await _loadTrips();
   }
@@ -556,7 +636,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       builder: (context) => _TripMembersDialog(
         participants: previous.participants,
         participantShares: previous.participantShares,
-        onSaved: (nextParticipants, nextShares) async {
+        participantUpiIds: previous.participantUpiIds,
+        onSaved: (nextParticipants, nextShares, nextUpiIds) async {
           final totalShares = nextParticipants.fold<int>(
             0,
             (sum, m) => sum + (nextShares[m] ?? 1),
@@ -565,6 +646,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             peopleCount: totalShares,
             participants: nextParticipants,
             participantShares: nextShares,
+            participantUpiIds: nextUpiIds,
           );
           final renames = _computeParticipantRenames(
             previous.participants,
@@ -597,6 +679,12 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               await _dbHelper.createTripExpense(item);
             } else {
               await _dbHelper.updateTripExpense(item);
+              if (existing.receiptImagePath != null &&
+                  existing.receiptImagePath != item.receiptImagePath) {
+                await ReceiptStorageService.deleteReceiptFile(
+                  existing.receiptImagePath,
+                );
+              }
             }
             await _loadData();
           },
@@ -656,6 +744,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
 
   Future<void> _deleteTripExpense(TripExpense item) async {
     if (item.id == null) return;
+    await ReceiptStorageService.deleteReceiptFile(item.receiptImagePath);
     await _dbHelper.deleteTripExpense(item.id!);
     await _loadData();
   }
@@ -1111,13 +1200,59 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                               ),
                             ],
                             const SizedBox(height: 2),
-                            Text(
-                              metaLabel,
-                              style: TextStyle(
-                                color: AppTheme.getTextMuted(context),
-                                fontSize: 11,
-                              ),
-                              overflow: TextOverflow.ellipsis,
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    metaLabel,
+                                    style: TextStyle(
+                                      color: AppTheme.getTextMuted(context),
+                                      fontSize: 11,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (item.receiptImagePath != null) ...[
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    onTap: () => _showReceiptPhotoViewer(
+                                      context,
+                                      item.receiptImagePath!,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.primaryBlue
+                                            .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.receipt_long_outlined,
+                                            size: 11,
+                                            color: AppTheme.primaryBlue,
+                                          ),
+                                          SizedBox(width: 3),
+                                          Text(
+                                            'Receipt',
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppTheme.primaryBlue,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ],
                         ),
@@ -1567,7 +1702,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Calculated only from unsettled Split expenses.',
+                'Calculated only from unsettled Split expenses. Tap a transfer for UPI QR.',
                 style: TextStyle(
                   color: AppTheme.getTextMuted(context),
                   fontSize: 11,
@@ -1606,75 +1741,198 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 )
               else
                 ...breakdown.pendingTransfers.map(
-                  (t) => Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getBgColor(context),
+                  (t) {
+                    final hasUpi = (_trip.upiIdFor(t.to) ?? '').isNotEmpty;
+                    return InkWell(
+                      onTap: () => _showPaymentQrDialog(t),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: AppTheme.getBorderColor(context),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.getBgColor(context),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppTheme.getBorderColor(context),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      t.from,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(horizontal: 6),
+                                    child: Icon(
+                                      Icons.arrow_forward_rounded,
+                                      size: 15,
+                                      color: AppTheme.getTextMuted(context),
+                                    ),
+                                  ),
+                                  Flexible(
+                                    child: Text(
+                                      t.to,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
+                                        color: AppTheme.primaryGreen,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _formatTripCurrency(t.amount),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: _tripPendingColor,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: (hasUpi
+                                        ? AppTheme.primaryGreen
+                                        : AppTheme.primaryBlue)
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Icon(
+                                Icons.qr_code_2_rounded,
+                                size: 17,
+                                color: hasUpi
+                                    ? AppTheme.primaryGreen
+                                    : AppTheme.primaryBlue,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  t.from,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 6),
-                                child: Icon(
-                                  Icons.arrow_forward_rounded,
-                                  size: 15,
-                                  color: AppTheme.getTextMuted(context),
-                                ),
-                              ),
-                              Flexible(
-                                child: Text(
-                                  t.to,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                    color: AppTheme.primaryGreen,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _formatTripCurrency(t.amount),
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: _tripPendingColor,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                    );
+                  },
                 ),
             ],
           ),
         ),
       ],
     );
+  }
+
+  Future<void> _showPaymentQrDialog(TripSettlementTransfer transfer) async {
+    var currentUpi = _trip.upiIdFor(transfer.to) ?? '';
+    if (currentUpi.isEmpty) {
+      final entered = await _promptUpiIdForMember(transfer.to, currentUpi);
+      if (entered == null || entered.isEmpty || !mounted) return;
+      currentUpi = entered;
+    }
+
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => _TripPaymentQrDialog(
+        trip: _trip,
+        transfer: transfer,
+        initialUpiId: currentUpi,
+        onEditUpiId: (nextUpi) async {
+          final updatedMap = Map<String, String>.from(_trip.participantUpiIds);
+          if (nextUpi.trim().isEmpty) {
+            updatedMap.remove(transfer.to);
+          } else {
+            updatedMap[transfer.to] = nextUpi.trim();
+          }
+          final updatedTrip = _trip.copyWith(participantUpiIds: updatedMap);
+          await _dbHelper.updateTrip(updatedTrip);
+          await _loadData();
+        },
+      ),
+    );
+  }
+
+  Future<String?> _promptUpiIdForMember(
+    String memberName,
+    String initialUpi,
+  ) async {
+    final controller = TextEditingController(text: initialUpi);
+    String? error;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: AppTheme.getCardColor(ctx),
+          title: Text('UPI ID for $memberName'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Add $memberName\'s UPI ID so PaisaPulse can generate a scannable payment QR.',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(ctx),
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: TextInputType.emailAddress,
+                decoration: InputDecoration(
+                  labelText: 'UPI ID',
+                  hintText: 'e.g. rahul@okaxis',
+                  errorText: error,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(
+                'Cancel',
+                style: TextStyle(color: AppTheme.getTextMuted(ctx)),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final val = controller.text.trim();
+                if (!val.contains('@') || val.length < 4) {
+                  setDialogState(() => error = 'Enter a valid UPI ID (e.g. name@bank)');
+                  return;
+                }
+                Navigator.pop(ctx, val);
+              },
+              child: const Text('Save & Show QR'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (result == null || result.isEmpty) return null;
+    final updatedMap = Map<String, String>.from(_trip.participantUpiIds)
+      ..[memberName] = result;
+    await _dbHelper.updateTrip(_trip.copyWith(participantUpiIds: updatedMap));
+    await _loadData();
+    return result;
   }
 
   Widget _buildBalanceStatTile({
@@ -2011,6 +2269,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
   late final TextEditingController _peopleController;
   late List<String> _participants;
   late Map<String, int> _participantShares;
+  late Map<String, String> _participantUpiIds;
   late DateTime _startDate;
   DateTime? _endDate;
   String? _error;
@@ -2031,6 +2290,11 @@ class _TripFormDialogState extends State<TripFormDialog> {
     _participantShares = {
       for (final m in _participants) m: widget.existing?.sharesFor(m) ?? 1,
     };
+    _participantUpiIds = {
+      for (final m in _participants)
+        if ((widget.existing?.upiIdFor(m) ?? '').isNotEmpty)
+          m: widget.existing!.upiIdFor(m)!,
+    };
     _startDate = widget.existing?.startDate ?? DateTime.now();
     _endDate = widget.existing?.endDate;
   }
@@ -2050,6 +2314,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
       peopleCount: count,
       participants: _participants,
       participantShares: _participantShares,
+      participantUpiIds: _participantUpiIds,
       startDate: _startDate,
     );
     setState(() {
@@ -2057,15 +2322,19 @@ class _TripFormDialogState extends State<TripFormDialog> {
       _participantShares = {
         for (final m in _participants) m: normalized.sharesFor(m),
       };
+      _participantUpiIds = Map<String, String>.from(normalized.participantUpiIds);
     });
   }
 
   Future<void> _renameMemberAt(int index) async {
     final oldName = _participants[index];
     final controller = TextEditingController(text: oldName);
+    final upiController = TextEditingController(
+      text: _participantUpiIds[oldName] ?? '',
+    );
     var shareCount = _participantShares[oldName] ?? 1;
     String? renameError;
-    final result = await showDialog<({String name, int shares})>(
+    final result = await showDialog<({String name, int shares, String upiId})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -2081,6 +2350,15 @@ class _TripFormDialogState extends State<TripFormDialog> {
                 decoration: InputDecoration(
                   labelText: 'Member Name',
                   errorText: renameError,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: upiController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'UPI ID (Optional)',
+                  hintText: 'e.g. name@okaxis',
                 ),
               ),
               const SizedBox(height: 14),
@@ -2169,7 +2447,10 @@ class _TripFormDialogState extends State<TripFormDialog> {
                   setDialogState(() => renameError = 'Name already exists');
                   return;
                 }
-                Navigator.pop(ctx, (name: val, shares: shareCount));
+                Navigator.pop(
+                  ctx,
+                  (name: val, shares: shareCount, upiId: upiController.text.trim()),
+                );
               },
               child: const Text('Save'),
             ),
@@ -2178,11 +2459,16 @@ class _TripFormDialogState extends State<TripFormDialog> {
       ),
     );
     controller.dispose();
+    upiController.dispose();
     if (result != null && mounted) {
       setState(() {
         _participants[index] = result.name;
         _participantShares.remove(oldName);
         _participantShares[result.name] = result.shares;
+        _participantUpiIds.remove(oldName);
+        if (result.upiId.isNotEmpty) {
+          _participantUpiIds[result.name] = result.upiId;
+        }
         final totalShares = _participants.fold<int>(
           0,
           (sum, m) => sum + (_participantShares[m] ?? 1),
@@ -2216,6 +2502,7 @@ class _TripFormDialogState extends State<TripFormDialog> {
       peopleCount: people,
       participants: _participants,
       participantShares: _participantShares,
+      participantUpiIds: _participantUpiIds,
       startDate: _startDate,
       endDate: _endDate,
       isSettled: widget.existing?.isSettled ?? false,
@@ -2340,14 +2627,17 @@ class _TripFormDialogState extends State<TripFormDialog> {
 class _TripMembersDialog extends StatefulWidget {
   final List<String> participants;
   final Map<String, int> participantShares;
+  final Map<String, String> participantUpiIds;
   final Future<void> Function(
     List<String> updated,
     Map<String, int> updatedShares,
+    Map<String, String> updatedUpiIds,
   ) onSaved;
 
   const _TripMembersDialog({
     required this.participants,
     required this.participantShares,
+    required this.participantUpiIds,
     required this.onSaved,
   });
 
@@ -2357,6 +2647,7 @@ class _TripMembersDialog extends StatefulWidget {
 
 class _TripMembersDialogState extends State<_TripMembersDialog> {
   late final List<TextEditingController> _controllers;
+  late final List<TextEditingController> _upiControllers;
   late final List<int> _shares;
   String? _error;
   bool _isSaving = false;
@@ -2367,6 +2658,9 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     _controllers = widget.participants
         .map((name) => TextEditingController(text: name))
         .toList();
+    _upiControllers = widget.participants
+        .map((name) => TextEditingController(text: widget.participantUpiIds[name] ?? ''))
+        .toList();
     _shares = widget.participants
         .map((name) => widget.participantShares[name] ?? 1)
         .toList();
@@ -2375,6 +2669,9 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
   @override
   void dispose() {
     for (final c in _controllers) {
+      c.dispose();
+    }
+    for (final c in _upiControllers) {
       c.dispose();
     }
     super.dispose();
@@ -2391,6 +2688,7 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     }
     setState(() {
       _controllers.add(TextEditingController(text: candidate));
+      _upiControllers.add(TextEditingController());
       _shares.add(1);
     });
   }
@@ -2399,8 +2697,10 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     if (_controllers.length <= 1 || index == 0) return;
     setState(() {
       final removed = _controllers.removeAt(index);
+      final removedUpi = _upiControllers.removeAt(index);
       _shares.removeAt(index);
       removed.dispose();
+      removedUpi.dispose();
     });
   }
 
@@ -2421,11 +2721,18 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
     final nextShares = <String, int>{
       for (var i = 0; i < names.length; i++) names[i]: _shares[i],
     };
+    final nextUpiIds = <String, String>{};
+    for (var i = 0; i < names.length; i++) {
+      final upi = _upiControllers[i].text.trim();
+      if (upi.isNotEmpty) {
+        nextUpiIds[names[i]] = upi;
+      }
+    }
     setState(() {
       _error = null;
       _isSaving = true;
     });
-    await widget.onSaved(names, nextShares);
+    await widget.onSaved(names, nextShares, nextUpiIds);
     if (mounted) Navigator.pop(context);
   }
 
@@ -2441,7 +2748,7 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Adjust 1x/2x if one person covers extra shares.',
+              'Adjust 1x/2x if one person covers extra shares. Add optional UPI ID for settlement QRs.',
               style: TextStyle(
                 color: AppTheme.getTextMuted(context),
                 fontSize: 11,
@@ -2452,84 +2759,100 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
               final idx = entry.key;
               final weight = _shares[idx];
               return Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Row(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: TextField(
-                        controller: entry.value,
-                        decoration: InputDecoration(
-                          labelText:
-                              idx == 0 ? 'You (Member 1)' : 'Member ${idx + 1}',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.getBgColor(context),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: weight > 1
-                              ? AppTheme.primaryBlue
-                              : AppTheme.getBorderColor(context),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.remove, size: 14),
-                            tooltip: 'Decrease shares',
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.all(2),
-                            constraints: const BoxConstraints(),
-                            onPressed: weight > 1
-                                ? () => setState(() => _shares[idx]--)
-                                : null,
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Text(
-                              '${weight}x',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: weight > 1
-                                    ? AppTheme.primaryBlue
-                                    : AppTheme.getTextMain(context),
-                              ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: entry.value,
+                            decoration: InputDecoration(
+                              labelText:
+                                  idx == 0 ? 'You (Member 1)' : 'Member ${idx + 1}',
+                              isDense: true,
                             ),
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.add, size: 14),
-                            tooltip: 'Increase shares',
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.all(2),
-                            constraints: const BoxConstraints(),
-                            onPressed: weight < 20
-                                ? () => setState(() => _shares[idx]++)
-                                : null,
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
                           ),
-                        ],
+                          decoration: BoxDecoration(
+                            color: AppTheme.getBgColor(context),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: weight > 1
+                                  ? AppTheme.primaryBlue
+                                  : AppTheme.getBorderColor(context),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.remove, size: 14),
+                                tooltip: 'Decrease shares',
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.all(2),
+                                constraints: const BoxConstraints(),
+                                onPressed: weight > 1
+                                    ? () => setState(() => _shares[idx]--)
+                                    : null,
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Text(
+                                  '${weight}x',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: weight > 1
+                                        ? AppTheme.primaryBlue
+                                        : AppTheme.getTextMain(context),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.add, size: 14),
+                                tooltip: 'Increase shares',
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.all(2),
+                                constraints: const BoxConstraints(),
+                                onPressed: weight < 20
+                                    ? () => setState(() => _shares[idx]++)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (idx > 0 && _controllers.length > 1)
+                          IconButton(
+                            icon: const Icon(
+                              Icons.remove_circle_outline,
+                              color: AppTheme.primaryRed,
+                              size: 20,
+                            ),
+                            tooltip: 'Remove member',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _removeMember(idx),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _upiControllers[idx],
+                      keyboardType: TextInputType.emailAddress,
+                      style: const TextStyle(fontSize: 12),
+                      decoration: const InputDecoration(
+                        labelText: 'UPI ID (Optional)',
+                        hintText: 'name@bank',
+                        isDense: true,
                       ),
                     ),
-                    if (idx > 0 && _controllers.length > 1)
-                      IconButton(
-                        icon: const Icon(
-                          Icons.remove_circle_outline,
-                          color: AppTheme.primaryRed,
-                          size: 20,
-                        ),
-                        tooltip: 'Remove member',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => _removeMember(idx),
-                      ),
                   ],
                 ),
               );
@@ -2610,6 +2933,8 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
   late TripSplitMode _splitMode;
   late String _paidBy;
   late bool _isSettled;
+  String? _receiptImagePath;
+  bool _isPickingReceipt = false;
   String? _amountError;
   bool _isSaving = false;
 
@@ -2635,6 +2960,7 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
         ? widget.selfName
         : (existing?.paidBy ?? widget.selfName);
     _isSettled = existing?.isSettled ?? false;
+    _receiptImagePath = existing?.receiptImagePath;
   }
 
   @override
@@ -2642,6 +2968,30 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
     _amountController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickReceipt(ImageSource source) async {
+    if (_isPickingReceipt) return;
+    setState(() => _isPickingReceipt = true);
+    try {
+      final savedPath = await ReceiptStorageService.pickAndSaveReceipt(source);
+      if (!mounted) return;
+      if (savedPath != null) {
+        setState(() => _receiptImagePath = savedPath);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not pick receipt image on this device.'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingReceipt = false);
+      }
+    }
   }
 
   Future<void> _save() async {
@@ -2668,6 +3018,7 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
       splitMode: _splitMode,
       paidBy: _splitMode == TripSplitMode.personal ? widget.selfName : _paidBy,
       isSettled: _splitMode == TripSplitMode.split ? _isSettled : false,
+      receiptImagePath: _receiptImagePath,
     );
 
     await widget.onSaved(item);
@@ -3018,6 +3369,140 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
                         ),
                       ],
                     ],
+                    const SizedBox(height: 12),
+                    Text(
+                      'Bill / Receipt Photo (Optional)',
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    if (_receiptImagePath != null &&
+                        _receiptImagePath!.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: AppTheme.getBgColor(context),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: AppTheme.primaryBlue.withValues(alpha: 0.5),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            InkWell(
+                              onTap: () => _showReceiptPhotoViewer(
+                                context,
+                                _receiptImagePath!,
+                              ),
+                              borderRadius: BorderRadius.circular(8),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: SizedBox(
+                                  width: 48,
+                                  height: 48,
+                                  child: FutureBuilder<File?>(
+                                    future: ReceiptStorageService
+                                        .resolveReceiptFile(_receiptImagePath),
+                                    builder: (context, snapshot) {
+                                      final file = snapshot.data;
+                                      if (file == null) {
+                                        return Container(
+                                          color: AppTheme.getCardColor(context),
+                                          child: const Icon(
+                                            Icons.receipt_long_outlined,
+                                            color: AppTheme.primaryBlue,
+                                          ),
+                                        );
+                                      }
+                                      return Image.file(
+                                        file,
+                                        fit: BoxFit.cover,
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Receipt attached',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Tap thumbnail to preview',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: AppTheme.primaryBlue,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.photo_library_outlined,
+                                size: 18,
+                                color: AppTheme.primaryBlue,
+                              ),
+                              tooltip: 'Replace photo',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: _isPickingReceipt
+                                  ? null
+                                  : () => _pickReceipt(ImageSource.gallery),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 18,
+                                color: AppTheme.primaryRed,
+                              ),
+                              tooltip: 'Remove photo',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () =>
+                                  setState(() => _receiptImagePath = null),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _isPickingReceipt
+                                  ? null
+                                  : () => _pickReceipt(ImageSource.camera),
+                              icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                              label: const Text(
+                                'Camera',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _isPickingReceipt
+                                  ? null
+                                  : () => _pickReceipt(ImageSource.gallery),
+                              icon: const Icon(Icons.photo_library_outlined, size: 16),
+                              label: const Text(
+                                'Gallery',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                   ],
                 ),
               ),
@@ -3031,6 +3516,238 @@ class _TripExpenseDialogState extends State<_TripExpenseDialog> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TripPaymentQrDialog extends StatefulWidget {
+  final Trip trip;
+  final TripSettlementTransfer transfer;
+  final String initialUpiId;
+  final Future<void> Function(String nextUpi) onEditUpiId;
+
+  const _TripPaymentQrDialog({
+    required this.trip,
+    required this.transfer,
+    required this.initialUpiId,
+    required this.onEditUpiId,
+  });
+
+  @override
+  State<_TripPaymentQrDialog> createState() => _TripPaymentQrDialogState();
+}
+
+class _TripPaymentQrDialogState extends State<_TripPaymentQrDialog> {
+  final GlobalKey _qrCardKey = GlobalKey();
+  late String _upiId;
+  bool _isSharing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _upiId = widget.initialUpiId;
+  }
+
+  Future<void> _editUpi() async {
+    final controller = TextEditingController(text: _upiId);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.getCardColor(ctx),
+        title: Text('Edit ${widget.transfer.to}\'s UPI ID'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.emailAddress,
+          decoration: const InputDecoration(
+            labelText: 'UPI ID',
+            hintText: 'name@bank',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: AppTheme.getTextMuted(ctx)),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (updated == null || updated.isEmpty) return;
+    await widget.onEditUpiId(updated);
+    if (!mounted) return;
+    setState(() => _upiId = updated);
+  }
+
+  Future<void> _shareQrImage() async {
+    if (_isSharing) return;
+    setState(() => _isSharing = true);
+    try {
+      final boundary = _qrCardKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return;
+      final image = await boundary.toImage(pixelRatio: 3.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) return;
+      final dir = await getTemporaryDirectory();
+      final file = File(
+        '${dir.path}/paisapulse_qr_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      await file.writeAsBytes(byteData.buffer.asUint8List());
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'image/png')],
+          text:
+              '${widget.transfer.from} owes ${widget.transfer.to} ${_formatTripCurrency(widget.transfer.amount)} for ${widget.trip.name} (UPI: $_upiId)',
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Failed to share QR code.'),
+          backgroundColor: AppTheme.primaryRed,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSharing = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final upiUri = buildTripUpiUri(
+      upiId: _upiId,
+      payeeName: widget.transfer.to,
+      amount: widget.transfer.amount,
+      tripName: widget.trip.name,
+    );
+
+    return Dialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RepaintBoundary(
+                key: _qrCardKey,
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Pay ${widget.transfer.to}',
+                        style: const TextStyle(
+                          color: Colors.black87,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'From ${widget.transfer.from} • ${widget.trip.name}',
+                        style: const TextStyle(
+                          color: Colors.black54,
+                          fontSize: 11,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _formatTripCurrency(widget.transfer.amount),
+                        style: const TextStyle(
+                          color: AppTheme.primaryGreen,
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: 190,
+                        height: 190,
+                        child: QrImageView(
+                          data: upiUri,
+                          version: QrVersions.auto,
+                          size: 190,
+                          backgroundColor: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _upiId,
+                        style: const TextStyle(
+                          color: Colors.black87,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
+                children: [
+                  TextButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: _upiId));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('UPI ID copied to clipboard'),
+                          backgroundColor: AppTheme.primaryGreen,
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.copy, size: 16),
+                    label: const Text('Copy UPI', style: TextStyle(fontSize: 12)),
+                  ),
+                  TextButton.icon(
+                    onPressed: _editUpi,
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('Edit', style: TextStyle(fontSize: 12)),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: _isSharing ? null : _shareQrImage,
+                    icon: const Icon(Icons.share_outlined, size: 16),
+                    label: const Text('Share QR', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(
+                    'Close',
+                    style: TextStyle(color: AppTheme.getTextMuted(context)),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

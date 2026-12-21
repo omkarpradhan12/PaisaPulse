@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
+import '../widgets/category_transactions_sheet.dart';
 
 class CategoriesScreen extends StatefulWidget {
   const CategoriesScreen({super.key});
@@ -17,7 +18,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   List<ExpenseCategory> _categories = [];
   Map<int, int> _transactionCounts = {};
   Map<int, int> _tripCounts = {};
+  Map<int, int> _ccCounts = {};
   Map<int, double> _categorySpent = {};
+  Map<int, double> _ccUnpaidSpent = {};
 
   @override
   void initState() {
@@ -29,14 +32,19 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
     final categories = await _dbHelper.readAllCategories();
     final expenses = await _dbHelper.readAllExpenses();
     final tripExpenses = await _dbHelper.readAllTripExpenses();
+    final ccExpenses = await _dbHelper.readAllCreditCardExpenses();
 
     Map<int, int> counts = {};
     Map<int, int> tripCounts = {};
+    Map<int, int> ccCounts = {};
     Map<int, double> spent = {};
+    Map<int, double> ccUnpaid = {};
     for (var cat in categories) {
       counts[cat.id!] = 0;
       tripCounts[cat.id!] = 0;
+      ccCounts[cat.id!] = 0;
       spent[cat.id!] = 0;
+      ccUnpaid[cat.id!] = 0;
     }
     for (var exp in expenses) {
       if (counts.containsKey(exp.categoryId)) {
@@ -49,13 +57,24 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         tripCounts[exp.categoryId] = tripCounts[exp.categoryId]! + 1;
       }
     }
+    for (var exp in ccExpenses) {
+      if (ccCounts.containsKey(exp.categoryId)) {
+        ccCounts[exp.categoryId] = ccCounts[exp.categoryId]! + 1;
+        if (!exp.isPaid) {
+          ccUnpaid[exp.categoryId] =
+              (ccUnpaid[exp.categoryId] ?? 0) + exp.amount;
+        }
+      }
+    }
 
     if (!mounted) return;
     setState(() {
       _categories = categories;
       _transactionCounts = counts;
       _tripCounts = tripCounts;
+      _ccCounts = ccCounts;
       _categorySpent = spent;
+      _ccUnpaidSpent = ccUnpaid;
     });
   }
 
@@ -68,13 +87,16 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   Future<void> _deleteCategory(int id) async {
     final count = _transactionCounts[id] ?? 0;
     final tripCount = _tripCounts[id] ?? 0;
-    if (count > 0 || tripCount > 0) {
+    final ccCount = _ccCounts[id] ?? 0;
+    if (count > 0 || tripCount > 0 || ccCount > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             count > 0
                 ? 'Cannot delete category because it is used in existing expenses.'
-                : 'Cannot delete category because it is used in existing trip expenses.',
+                : (ccCount > 0
+                    ? 'Cannot delete category because it is used in credit card transactions.'
+                    : 'Cannot delete category because it is used in existing trip expenses.'),
           ),
           backgroundColor: AppTheme.primaryRed,
         ),
@@ -146,10 +168,11 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
         : (hasBudget && spent / budget >= 0.8
             ? AppTheme.primaryYellow
             : category.color);
+    final ccCount = _ccCounts[category.id!] ?? 0;
+    final ccUnpaid = _ccUnpaidSpent[category.id!] ?? 0;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppTheme.getCardColor(context),
         borderRadius: BorderRadius.circular(12),
@@ -159,106 +182,142 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
               : AppTheme.getBorderColor(context),
         ),
       ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: category.color,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(category.icon, color: Colors.white),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+      child: InkWell(
+        onTap: () => showCategoryTransactionsSheet(
+          context,
+          category: category,
+          onChanged: _loadData,
+        ),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: category.color,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(category.icon, color: Colors.white),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Flexible(
-                      child: Text(
-                        category.name,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 16),
-                        overflow: TextOverflow.ellipsis,
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            category.name,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 16),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (category.isCreditCard) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  AppTheme.primaryBlue.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'CC · Day ${category.billingDay}',
+                              style: const TextStyle(
+                                color: AppTheme.primaryBlue,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (isOverBudget) ...[
+                          const SizedBox(width: 6),
+                          const Tooltip(
+                            message: 'Over monthly budget',
+                            child: Icon(
+                              Icons.warning_amber_rounded,
+                              color: AppTheme.primaryRed,
+                              size: 18,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      category.isCreditCard && ccCount > 0
+                          ? '$count main · $ccCount CC (${_formatCurrency(ccUnpaid)} unpaid)'
+                          : '$count ${count == 1 ? 'Transaction' : 'Transactions'}',
+                      style: TextStyle(
+                        color: AppTheme.getTextMuted(context),
+                        fontSize: 12,
                       ),
                     ),
-                    if (isOverBudget) ...[
-                      const SizedBox(width: 6),
-                      const Tooltip(
-                        message: 'Over monthly budget',
-                        child: Icon(
-                          Icons.warning_amber_rounded,
-                          color: AppTheme.primaryRed,
-                          size: 18,
+                    if (hasBudget) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '${_formatCurrency(spent)} / ${_formatCurrency(budget)}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: isOverBudget
+                                    ? AppTheme.primaryRed
+                                    : AppTheme.getTextMuted(context),
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isOverBudget)
+                            Text(
+                              'Over by ${_formatCurrency(spent - budget)}',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.primaryRed,
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: ratio,
+                          minHeight: 5,
+                          backgroundColor: AppTheme.getBorderColor(context),
+                          valueColor: AlwaysStoppedAnimation<Color>(barColor),
                         ),
                       ),
                     ],
                   ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '$count ${count == 1 ? 'Transaction' : 'Transactions'}',
-                  style: TextStyle(
-                    color: AppTheme.getTextMuted(context),
-                    fontSize: 12,
-                  ),
-                ),
-                if (hasBudget) ...[
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          '${_formatCurrency(spent)} / ${_formatCurrency(budget)}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: isOverBudget
-                                ? AppTheme.primaryRed
-                                : AppTheme.getTextMuted(context),
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (isOverBudget)
-                        Text(
-                          'Over by ${_formatCurrency(spent - budget)}',
-                          style: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.primaryRed,
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: ratio,
-                      minHeight: 5,
-                      backgroundColor: AppTheme.getBorderColor(context),
-                      valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Row(
-            children: [
-              _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
-                _showEditCategorySheet(category);
-              }),
+              ),
               const SizedBox(width: 8),
-              _buildActionBtn(Icons.delete_outline, AppTheme.primaryRed, () => _deleteCategory(category.id!)),
+              Row(
+                children: [
+                  _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
+                    _showEditCategorySheet(category);
+                  }),
+                  const SizedBox(width: 8),
+                  _buildActionBtn(Icons.delete_outline, AppTheme.primaryRed,
+                      () => _deleteCategory(category.id!)),
+                ],
+              ),
             ],
-          )
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -305,6 +364,8 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
   late final TextEditingController _budgetController;
   late int _selectedColor;
   late int _selectedIcon;
+  late bool _isCreditCard;
+  late int _billingDay;
   String? _budgetError;
 
   bool get _isEditing => widget.category != null;
@@ -336,6 +397,8 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
     );
     _selectedColor = widget.category?.colorValue ?? 0xFF00C458;
     _selectedIcon = widget.category?.iconCodePoint ?? Icons.restaurant.codePoint;
+    _isCreditCard = widget.category?.isCreditCard ?? false;
+    _billingDay = widget.category?.billingDay ?? 1;
   }
 
   @override
@@ -400,6 +463,8 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
         iconCodePoint: _selectedIcon,
         iconFontFamily: widget.category!.iconFontFamily,
         monthlyBudget: monthlyBudget,
+        isCreditCard: _isCreditCard,
+        billingDay: _billingDay,
       );
       await DatabaseHelper.instance.updateCategory(updated);
     } else {
@@ -408,6 +473,8 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
         colorValue: _selectedColor,
         iconCodePoint: _selectedIcon,
         monthlyBudget: monthlyBudget,
+        isCreditCard: _isCreditCard,
+        billingDay: _billingDay,
       );
       await DatabaseHelper.instance.createCategory(cat);
     }
@@ -474,6 +541,106 @@ class _CategoryFormSheetState extends State<_CategoryFormSheet> {
                   setState(() => _budgetError = null);
                 }
               },
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.getBgColor(context),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _isCreditCard
+                      ? AppTheme.primaryBlue.withValues(alpha: 0.6)
+                      : AppTheme.getBorderColor(context),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.credit_card,
+                        size: 18,
+                        color: AppTheme.primaryBlue,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Credit Card (Pool to Next Bill)',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              'Defer swipes out of this month until marked paid',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: AppTheme.getTextMuted(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: _isCreditCard,
+                        activeThumbColor: AppTheme.primaryBlue,
+                        onChanged: (val) => setState(() {
+                          _isCreditCard = val;
+                          if (val && !_isEditing && _selectedIcon == Icons.restaurant.codePoint) {
+                            _selectedIcon = Icons.credit_card.codePoint;
+                          }
+                        }),
+                      ),
+                    ],
+                  ),
+                  if (_isCreditCard) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Billing Cycle Start Day',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.getTextMuted(context),
+                          ),
+                        ),
+                        DropdownButton<int>(
+                          value: _billingDay,
+                          isDense: true,
+                          dropdownColor: AppTheme.getCardColor(context),
+                          items: List.generate(
+                            28,
+                            (i) {
+                              final day = i + 1;
+                              final suffix = day == 1
+                                  ? ' (Start of month)'
+                                  : '';
+                              return DropdownMenuItem<int>(
+                                value: day,
+                                child: Text(
+                                  'Day $day$suffix',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              );
+                            },
+                          ),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() => _billingDay = val);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
             ),
             const SizedBox(height: 14),
             Text('Choose Color', style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 12)),

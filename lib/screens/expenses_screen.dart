@@ -4,6 +4,7 @@ import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
 import '../services/shortcut_service.dart';
+import '../services/widget_sync_service.dart';
 import '../widgets/expense_editor_dialog.dart';
 
 class ExpensesScreen extends StatefulWidget {
@@ -79,6 +80,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   Future<void> _deleteExpense(int id) async {
     await _dbHelper.deleteExpense(id);
+    await WidgetSyncService.sync();
     _loadData();
   }
 
@@ -374,6 +376,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         categories: _categories,
         onSaved: (updated) async {
           await _dbHelper.updateExpense(updated);
+          await WidgetSyncService.sync();
           if (mounted) _loadData();
         },
       ),

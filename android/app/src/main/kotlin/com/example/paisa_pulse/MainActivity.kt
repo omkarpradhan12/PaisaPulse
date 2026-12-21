@@ -14,9 +14,9 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val SHORTCUT_CHANNEL = "com.example.paisa_pulse/shortcuts"
         private const val BACKUP_CHANNEL = "com.example.paisa_pulse/backup"
-        private const val EXTRA_SHORTCUT_ACTION = "shortcut_action"
+        const val EXTRA_SHORTCUT_ACTION = "shortcut_action"
         private const val EXTRA_SHORTCUT_TRIP_ID = "shortcut_trip_id"
-        private const val ACTION_ADD_EXPENSE = "add_expense"
+        const val ACTION_ADD_EXPENSE = "add_expense"
         private const val ACTION_ADD_TRIP_EXPENSE = "add_trip_expense"
         private const val PIN_SHORTCUT_ID = "pin_add_expense"
         private const val PIN_TRIP_SHORTCUT_ID = "pin_add_trip_expense"
@@ -69,6 +69,10 @@ class MainActivity : FlutterActivity() {
                                 tripId = tripId
                             )
                         )
+                    }
+                    "updateGlanceWidget" -> {
+                        PaisaPulseWidgetProvider.updateAllWidgets(this)
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

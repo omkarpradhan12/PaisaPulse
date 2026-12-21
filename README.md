@@ -1,6 +1,6 @@
 # PaisaPulse
 
-A personal rupee (`₹`) expense tracker built with Flutter and local SQLite storage (`sqflite`), featuring interactive spending analytics (spin-to-rotate donut charts & daily/cumulative trend view), monthly income & savings-dip tracking, category budgets, trip tracking with Splitwise-style balance simplification & multi-share members, customizable categories with an HSV color picker, light/dark themes, launcher & trip quick shortcuts, automated monthly Excel (`.xlsx`) archiving, and full JSON data backup & restore.
+A personal rupee (`₹`) expense tracker built with Flutter and local SQLite storage (`sqflite`), featuring interactive spending analytics (spin-to-rotate donut charts & daily/cumulative trend view), monthly income & spend forecasting, deferred credit card billing cycles with bill-due reminders, in-place category transaction drill-down, trip tracking with Splitwise-style balance simplification, bill receipt photos & UPI settlement QR codes, customizable categories, light/dark themes, Android home-screen glance widget & quick shortcuts, automated monthly Excel (`.xlsx`) archiving, and full JSON data backup & restore.
 
 ## Screenshots
 
@@ -36,11 +36,13 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 
 - **Dashboard Overview & Monthly Income**
   - Customizable greeting name (defaults to `Spendthrift`, saved locally via `SharedPreferences`).
-  - **Monthly Income & Savings-Dip Tracker:** Automatically prompts on the 1st of a new month / report auto-export rollover to set that month's income, lets you add extra income or update the total mid-month anytime, and tracks `% spent`, remaining buffer, or exact **over-income / savings dip**.
+  - **Monthly Income, Savings Dip & Spend Forecast:** Automatically prompts on the 1st of a new month / report auto-export rollover to set that month's income, lets you add extra income or update the total mid-month anytime, and tracks `% spent`, remaining buffer, **over-income / savings dip**, daily spend pace, projected month-end spend, and safe daily spend remaining.
+  - **Credit Card Billing Cycles & Reminders:** Flag categories as Credit Card (configurable billing cycle start day `1–28`, defaulting to the `1st`) so swipes pool into `credit_card_expenses` for the next billing cycle instead of inflating current live spend. Unpaid due bills surface on the Dashboard with a one-tap **Mark Paid** confirmation that inserts a single aggregated transaction into live expenses, while current swipes preview under **Next-Month Credit Card Pool**.
+  - **In-Place Category Drill-Down:** Tap any category legend row on the Dashboard (or any card on the Categories tab) to inspect matching **Main**, **CC Pool**, and **Trip** transactions in a modal bottom sheet without losing your scroll position.
   - Summary cards for **Total Expenses** (`₹`), **Transactions** count, and **Average Expense**.
-  - Interactive **Expenses Overview Charts** (`fl_chart`) with **spin-to-rotate Pie** (drag/flick with momentum + tap any slice to inspect), **Category Bar**, and **Daily / Cumulative Spend Trend** views (with continuous calendar days, Avg/Peak chips, rich tooltips, and a horizontal Income threshold line in Cumulative mode), plus category breakdown legends with monthly budget progress bars and alert icons.
+  - Interactive **Expenses Overview Charts** (`fl_chart`) with **spin-to-rotate Pie** (drag/flick with momentum + tap any slice to inspect), **Category Bar**, and **Daily / Cumulative Spend Trend** views (with continuous calendar days, Avg/Peak chips, rich tooltips, and a horizontal Income threshold line in Cumulative mode), plus clickable category breakdown legends with monthly budget progress bars and alert icons.
   - **Monthly Budget Suggestions:** When a new month refreshes the database, prompts with editable category budgets pre-filled from multi-month historical spend averages.
-  - **Full Data Backup & Restore:** Back up all categories, main & trip transactions, monthly incomes, report history, preferences, and archived `.xlsx` reports to a single `.json` file (via Share Sheet or Android file picker) and restore with either **Merge** or **Replace All**.
+  - **Full Data Backup & Restore (v3):** Back up all categories (including credit card settings), main expenses, deferred credit card pools, trip transactions (with optional compressed receipt photos), monthly incomes, report history, preferences, and archived `.xlsx` reports to a single `.json` file (via Share Sheet or Android file picker) and restore with either **Merge** or **Replace All**.
   - **Recent Transactions** preview with quick navigation to the full expense list.
   - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
   - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
@@ -53,18 +55,21 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 
 - **Trips, Balances & Split Calculator**
   - Dedicated **Trips** tab backed by separate SQLite tables (`trips` and `trip_expenses`), keeping trip spending isolated from main totals and monthly auto-export until posted.
-  - Customize trip members (`Me` + editable friend names) with per-member share weights (`1×` / `2×`+ when someone covers extra people), pick **Paid by** per expense, use 3-way split modes (**Split**, **Personal (100%)** assigned to `Me`, or **Excluded**), and toggle any split expense as **Settled / Pending** in 1 tap (so pre-paid bookings stay in your trip total without cluttering pending friend debts).
-  - **Balances Dashboard:** Shows **Running Totals & Pending**, a **Who Paid How Much** breakdown per member, and Splitwise-style simplified **Pending Settlements** ("Who Owes Whom") computed only from unsettled split expenses, plus **Settle All**.
+  - Customize trip members (`Me` + editable friend names, per-member share weights `1×`/`2×`+, and optional **UPI IDs**), pick **Paid by** per expense, use 3-way split modes (**Split**, **Personal (100%)** assigned to `Me`, or **Excluded**), and toggle any split expense as **Settled / Pending** in 1 tap (so pre-paid bookings stay in your trip total without cluttering pending friend debts).
+  - **Optional Bill / Receipt Photos:** Attach compressed receipt images from Camera or Gallery to any trip expense, preview thumbnails or zoom full-screen (`InteractiveViewer`), and automatically clean up image files on delete.
+  - **Balances Dashboard & UPI Settlement QR:** Shows **Running Totals & Pending**, a **Who Paid How Much** breakdown per member, and Splitwise-style simplified **Pending Settlements** ("Who Owes Whom") computed only from unsettled split expenses, plus **Settle All**. Tap any settlement transfer to generate a high-contrast `upi://pay` **QR payment card** (with inline UPI ID entry if missing, Copy UPI ID, and Share PNG QR image).
   - **Post Share to Main Expenses:** Computes `(shared ÷ people) + personal` and posts your share into the main `expenses` table under the **Trip** category.
   - **Trip Shortcuts:** Pin a general **Trip Expense** shortcut from the Trips tab or a per-trip shortcut right from inside any trip (`Icons.add_to_home_screen`) to jump straight into adding a trip expense.
 
 - **Category Management**
-  - Create, edit, and delete custom categories with 55+ icons, optional monthly budgets (with progress bars and over-budget alert icons), and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
-  - Displays live transaction counts per category.
-  - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing expenses.
+  - Create, edit, and delete custom categories with 55+ icons, optional monthly budgets (with progress bars and over-budget alert icons), **Credit Card (Pool to Next Bill)** billing cycle toggles (`1–28` cycle start day), and either preset swatches or a full HSV color picker (`flutter_colorpicker`).
+  - Tap any category card to view its **Main**, **CC Pool**, and **Trip** transactions in-place.
+  - Displays live transaction counts (and unpaid credit card totals) per category.
+  - **Deletion Failsafe:** Prevents deleting any category currently referenced by existing main or deferred credit card expenses.
 
-- **Excel Auto-Export & Quick Actions**
+- **Excel Auto-Export, Glance Widget & Quick Actions**
   - On app launch and resume, checks for expenses from previous months, exports each past month to a 2-sheet `.xlsx` (`Expenses` + `Category Summary` with totals, transaction averages, and budgets) in the app documents directory, saves historical category snapshots to SQLite, and clears the archived rows.
+  - **Android Glanceable Home-Screen Widget:** Syncs monthly spend, remaining income buffer / savings dip, projected month-end forecast, and due credit card bill reminders into an Android home-screen widget (`PaisaPulseWidgetProvider`) with a one-tap `+` quick-add launch button.
   - Manual **Export** dialog in the Dashboard app bar with a `"Previous Month"` quick preset, inclusive end-date filtering, and optional custom report naming.
   - App-icon long-press & pinned home-screen **Add Expense** and **Add Trip Expense** shortcuts (including per-trip pinned shortcuts) that launch directly into adding an expense.
 
@@ -72,24 +77,28 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
 
 ```text
 lib/
-├── main.dart                     # App entry point, ThemeMode notifier, startup auto-export
-├── models.dart                   # ExpenseCategory and ExpenseItem models
+├── main.dart                     # App entry point, ThemeMode notifier, startup auto-export & widget sync
+├── models.dart                   # Category, ExpenseItem, CreditCardExpense, Trip & Breakdown models
 ├── theme.dart                    # Light and Dark ThemeData + context-aware color helpers
 ├── database/
-│   └── db_helper.dart            # SQLite schema, seeded default categories, and CRUD operations
+│   └── db_helper.dart            # SQLite v6 schema, seeded categories, CC billing pool & CRUD operations
 ├── services/
-│   ├── backup_service.dart       # Full JSON backup & merge/replace restore (with .xlsx archive bundle)
+│   ├── backup_service.dart       # Full JSON v3 backup & merge/replace restore (with .xlsx & receipt bundle)
 │   ├── export_service.dart       # Automated previous-month & custom date-range Excel (.xlsx) export
-│   └── shortcut_service.dart     # Shared Android home-screen shortcut pinning helpers
-└── screens/
-    ├── main_layout.dart          # Bottom navigation shell (4 tabs), centered FAB, Quick Actions, Add Expense dialog
-    ├── dashboard_screen.dart     # Summary cards, Pie/Bar/Trend charts, theme toggle, report viewer/editor & backup
-    ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
-    ├── trips_screen.dart         # Isolated trips, 3-way split calculator, payer/settled tracking, balances dashboard & breakdown
-    └── categories_screen.dart    # Category CRUD, color picker, transaction counts, deletion failsafe
+│   ├── receipt_storage_service.dart # Compressed trip receipt photo storage & lifecycle cleanup
+│   ├── shortcut_service.dart     # Shared Android home-screen shortcut pinning helpers
+│   └── widget_sync_service.dart  # SharedPreferences snapshot sync & Android widget refresh bridge
+├── screens/
+│   ├── main_layout.dart          # Bottom navigation shell (4 tabs), centered FAB, Quick Actions, Add Expense sheet
+│   ├── dashboard_screen.dart     # Summary cards, forecast, CC due bills, Pie/Bar/Trend charts, report editor & backup
+│   ├── expenses_screen.dart      # Filterable & sortable expense list, edit/delete actions
+│   ├── trips_screen.dart         # Isolated trips, receipts, UPI QR settlements, balances dashboard & breakdown
+│   └── categories_screen.dart    # Category & CC cycle CRUD, color picker, in-place transactions & failsafe
 └── widgets/
+    ├── category_transactions_sheet.dart # In-place bottom sheet for Main, CC Pool & Trip category transactions
     ├── expense_editor_dialog.dart # Shared dialog for editing live expenses and .xlsx report records
     └── interactive_pie_chart.dart # Spin-to-rotate donut chart with inertia & tap slice inspection
+android/app/src/main/.../PaisaPulseWidgetProvider.kt # Native Android home-screen glance widget provider
 ss/                               # App screenshots used in README previews
 ```
 

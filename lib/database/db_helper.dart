@@ -28,7 +28,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -50,7 +50,9 @@ CREATE TABLE categories (
   colorValue $intType,
   iconCodePoint $intType,
   iconFontFamily TEXT,
-  monthlyBudget REAL
+  monthlyBudget REAL,
+  isCreditCard INTEGER NOT NULL DEFAULT 0,
+  billingDay INTEGER NOT NULL DEFAULT 1
 )
 ''');
 
@@ -68,6 +70,7 @@ CREATE TABLE expenses (
     await _createReportTables(db);
     await _createTripTables(db);
     await _createIncomeTable(db);
+    await _createCreditCardTable(db);
 
     // Insert default categories matching the images
     final defaultCategories = [
@@ -101,6 +104,54 @@ CREATE TABLE expenses (
     if (oldVersion < 5) {
       await _upgradeToV5(db);
     }
+    if (oldVersion < 6) {
+      await _upgradeToV6(db);
+    }
+  }
+
+  Future<void> _upgradeToV6(Database db) async {
+    final catCols = await db.rawQuery('PRAGMA table_info(categories)');
+    if (!catCols.any((c) => c['name'] == 'isCreditCard')) {
+      await db.execute(
+        'ALTER TABLE categories ADD COLUMN isCreditCard INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!catCols.any((c) => c['name'] == 'billingDay')) {
+      await db.execute(
+        'ALTER TABLE categories ADD COLUMN billingDay INTEGER NOT NULL DEFAULT 1',
+      );
+    }
+
+    final tripCols = await db.rawQuery('PRAGMA table_info(trips)');
+    if (!tripCols.any((c) => c['name'] == 'participantUpiIds')) {
+      await db.execute('ALTER TABLE trips ADD COLUMN participantUpiIds TEXT');
+    }
+
+    final tripExpCols = await db.rawQuery('PRAGMA table_info(trip_expenses)');
+    if (!tripExpCols.any((c) => c['name'] == 'receiptImagePath')) {
+      await db.execute(
+        'ALTER TABLE trip_expenses ADD COLUMN receiptImagePath TEXT',
+      );
+    }
+
+    await _createCreditCardTable(db);
+  }
+
+  Future<void> _createCreditCardTable(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS credit_card_expenses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  categoryId INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  date TEXT NOT NULL,
+  note TEXT NOT NULL,
+  billingMonthKey TEXT NOT NULL,
+  isPaid INTEGER NOT NULL DEFAULT 0,
+  paidExpenseId INTEGER,
+  paidAt TEXT,
+  FOREIGN KEY (categoryId) REFERENCES categories (id) ON DELETE CASCADE
+)
+''');
   }
 
   Future<void> _upgradeToV5(Database db) async {
@@ -149,6 +200,7 @@ CREATE TABLE IF NOT EXISTS trips (
   peopleCount INTEGER NOT NULL DEFAULT 1,
   participants TEXT,
   participantShares TEXT,
+  participantUpiIds TEXT,
   startDate TEXT NOT NULL,
   endDate TEXT,
   isSettled INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +220,7 @@ CREATE TABLE IF NOT EXISTS trip_expenses (
   splitMode TEXT NOT NULL DEFAULT 'split',
   paidBy TEXT NOT NULL DEFAULT 'Me',
   isSettled INTEGER NOT NULL DEFAULT 0,
+  receiptImagePath TEXT,
   FOREIGN KEY (tripId) REFERENCES trips (id) ON DELETE CASCADE,
   FOREIGN KEY (categoryId) REFERENCES categories (id)
 )
@@ -631,6 +684,83 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     );
   }
 
+  // Credit Card Pool CRUD
+  Future<CreditCardExpense> createCreditCardExpense(
+    CreditCardExpense expense,
+  ) async {
+    final db = await instance.database;
+    final map = expense.toMap()..remove('id');
+    final id = await db.insert('credit_card_expenses', map);
+    return expense.copyWith(id: id);
+  }
+
+  Future<List<CreditCardExpense>> readAllCreditCardExpenses() async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'credit_card_expenses',
+      orderBy: 'date DESC, id DESC',
+    );
+    return rows.map(CreditCardExpense.fromMap).toList();
+  }
+
+  Future<int> updateCreditCardExpense(CreditCardExpense expense) async {
+    final db = await instance.database;
+    return await db.update(
+      'credit_card_expenses',
+      expense.toMap(),
+      where: 'id = ?',
+      whereArgs: [expense.id],
+    );
+  }
+
+  Future<int> deleteCreditCardExpense(int id) async {
+    final db = await instance.database;
+    return await db.delete(
+      'credit_card_expenses',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<ExpenseItem> payCreditCardBill({
+    required ExpenseCategory category,
+    required String billingMonthKey,
+    required double amount,
+    required DateTime paidDate,
+    required String note,
+  }) async {
+    final db = await instance.database;
+    return await db.transaction((txn) async {
+      final createdId = await txn.insert(
+        'expenses',
+        ExpenseItem(
+          categoryId: category.id!,
+          amount: double.parse(amount.toStringAsFixed(2)),
+          date: paidDate,
+          note: note,
+        ).toMap()
+          ..remove('id'),
+      );
+      await txn.update(
+        'credit_card_expenses',
+        {
+          'isPaid': 1,
+          'paidExpenseId': createdId,
+          'paidAt': paidDate.toIso8601String(),
+        },
+        where: 'categoryId = ? AND billingMonthKey = ? AND isPaid = 0',
+        whereArgs: [category.id, billingMonthKey],
+      );
+      return ExpenseItem(
+        id: createdId,
+        categoryId: category.id!,
+        amount: double.parse(amount.toStringAsFixed(2)),
+        date: paidDate,
+        note: note,
+      );
+    });
+  }
+
   Future<ExpenseCategory> ensureTripCategory() async {
     final categories = await readAllCategories();
     for (final cat in categories) {
@@ -679,11 +809,13 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     required List<Trip> trips,
     required List<TripExpense> tripExpenses,
     List<MonthlyIncome> monthlyIncomes = const [],
+    List<CreditCardExpense> creditCardExpenses = const [],
     required bool replaceExisting,
   }) async {
     final db = await instance.database;
     await db.transaction((txn) async {
       if (replaceExisting) {
+        await txn.delete('credit_card_expenses');
         await txn.delete('monthly_incomes');
         await txn.delete('trip_expenses');
         await txn.delete('trips');
@@ -716,6 +848,9 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
             income.toMap(),
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
+        }
+        for (final ccExp in creditCardExpenses) {
+          await txn.insert('credit_card_expenses', ccExp.toMap());
         }
         return;
       }
@@ -869,6 +1004,7 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
               splitMode: te.splitMode,
               paidBy: te.paidBy,
               isSettled: te.isSettled,
+              receiptImagePath: te.receiptImagePath,
             ).toMap()
               ..remove('id'),
           );
@@ -888,6 +1024,37 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
               'monthly_incomes',
               income.toMap(),
               conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+        }
+      }
+
+      if (creditCardExpenses.isNotEmpty) {
+        final existingCc = (await txn.query('credit_card_expenses'))
+            .map(CreditCardExpense.fromMap)
+            .toList();
+        final ccSigs = {
+          for (final c in existingCc)
+            '${c.categoryId}|${c.amount}|${c.date.toIso8601String()}|${c.note}|${c.billingMonthKey}',
+        };
+        for (final cc in creditCardExpenses) {
+          final mappedCatId = categoryIdMap[cc.categoryId];
+          if (mappedCatId == null) continue;
+          final sig =
+              '$mappedCatId|${cc.amount}|${cc.date.toIso8601String()}|${cc.note}|${cc.billingMonthKey}';
+          if (ccSigs.add(sig)) {
+            await txn.insert(
+              'credit_card_expenses',
+              CreditCardExpense(
+                categoryId: mappedCatId,
+                amount: cc.amount,
+                date: cc.date,
+                note: cc.note,
+                billingMonthKey: cc.billingMonthKey,
+                isPaid: cc.isPaid,
+                paidAt: cc.paidAt,
+              ).toMap()
+                ..remove('id'),
             );
           }
         }

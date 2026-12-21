@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../models.dart';
 import '../database/db_helper.dart';
 import '../services/shortcut_service.dart';
+import '../services/widget_sync_service.dart';
 import 'dashboard_screen.dart';
 import 'expenses_screen.dart';
 import 'trips_screen.dart';
@@ -387,16 +388,36 @@ class _AddExpenseSheetState extends State<_AddExpenseSheet> {
     if (amountText.isEmpty || _selectedCategoryId == null) return;
 
     final amount = double.tryParse(amountText);
-    if (amount == null) return;
+    if (amount == null || amount <= 0) return;
 
-    final expense = ExpenseItem(
-      categoryId: _selectedCategoryId!,
-      amount: amount,
-      date: _selectedDate,
-      note: note,
-    );
+    final selectedCat = _categories
+        .where((c) => c.id == _selectedCategoryId)
+        .firstOrNull;
+    if (selectedCat != null && selectedCat.isCreditCard) {
+      final billingMonthKey = ExpenseCategory.billingMonthKeyFor(
+        _selectedDate,
+        billingDay: selectedCat.billingDay,
+      );
+      await DatabaseHelper.instance.createCreditCardExpense(
+        CreditCardExpense(
+          categoryId: _selectedCategoryId!,
+          amount: amount,
+          date: _selectedDate,
+          note: note,
+          billingMonthKey: billingMonthKey,
+        ),
+      );
+    } else {
+      final expense = ExpenseItem(
+        categoryId: _selectedCategoryId!,
+        amount: amount,
+        date: _selectedDate,
+        note: note,
+      );
+      await DatabaseHelper.instance.createExpense(expense);
+    }
 
-    await DatabaseHelper.instance.createExpense(expense);
+    await WidgetSyncService.sync();
     widget.onAdded();
     if (mounted) Navigator.pop(context);
   }
@@ -473,7 +494,61 @@ class _AddExpenseSheetState extends State<_AddExpenseSheet> {
               ),
             ),
 
-            const SizedBox(height: 32),
+            Builder(
+              builder: (context) {
+                final selectedCat = _categories
+                    .where((c) => c.id == _selectedCategoryId)
+                    .firstOrNull;
+                if (selectedCat == null || !selectedCat.isCreditCard) {
+                  return const SizedBox.shrink();
+                }
+                final key = ExpenseCategory.billingMonthKeyFor(
+                  _selectedDate,
+                  billingDay: selectedCat.billingDay,
+                );
+                final billDate = DateTime.tryParse('$key-01');
+                final billLabel = billDate != null
+                    ? DateFormat('MMM yyyy').format(billDate)
+                    : key;
+                return Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 14),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primaryBlue.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppTheme.primaryBlue.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.credit_card,
+                        size: 16,
+                        color: AppTheme.primaryBlue,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Pools into $billLabel CC bill (excluded from current month spend)',
+                          style: const TextStyle(
+                            color: AppTheme.primaryBlue,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+
+            const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
