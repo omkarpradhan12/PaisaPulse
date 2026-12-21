@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 
@@ -20,6 +21,15 @@ class PaisaPulseWidgetProvider : AppWidgetProvider() {
         for (appWidgetId in appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, appWidgetId)
         }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        updateSingleWidget(context, appWidgetManager, appWidgetId)
     }
 
     companion object {
@@ -49,18 +59,41 @@ class PaisaPulseWidgetProvider : AppWidgetProvider() {
             val isOver = prefs.getBoolean("${PREFIX}widget_is_over", false)
             val ccDueLine = prefs.getString("${PREFIX}widget_cc_due_line", "") ?: ""
 
-            val title = if (monthLabel.isNotBlank()) "PaisaPulse • $monthLabel" else "PaisaPulse"
+            val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
+            val minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 90)
+            val minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
+            val showIncomeLine = minHeightDp >= 58
+            val showForecastAndCc = minHeightDp >= 82
+
+            val title = when {
+                monthLabel.isNotBlank() && minWidthDp >= 165 -> "PaisaPulse • $monthLabel"
+                monthLabel.isNotBlank() -> monthLabel
+                else -> "PaisaPulse"
+            }
 
             val views = RemoteViews(context.packageName, R.layout.paisa_pulse_widget)
             views.setTextViewText(R.id.widget_title, title)
             views.setTextViewText(R.id.widget_month_spent, monthSpent)
-            views.setTextViewText(R.id.widget_income_line, incomeLine)
-            views.setTextColor(
-                R.id.widget_income_line,
-                if (isOver) Color.parseColor("#EF4444") else Color.parseColor("#10B981")
-            )
-            views.setTextViewText(R.id.widget_forecast_line, forecastLine)
-            if (ccDueLine.isNotBlank()) {
+
+            if (showIncomeLine) {
+                views.setViewVisibility(R.id.widget_income_line, View.VISIBLE)
+                views.setTextViewText(R.id.widget_income_line, incomeLine)
+                views.setTextColor(
+                    R.id.widget_income_line,
+                    if (isOver) Color.parseColor("#EF4444") else Color.parseColor("#10B981")
+                )
+            } else {
+                views.setViewVisibility(R.id.widget_income_line, View.GONE)
+            }
+
+            if (showForecastAndCc && forecastLine.isNotBlank()) {
+                views.setViewVisibility(R.id.widget_forecast_line, View.VISIBLE)
+                views.setTextViewText(R.id.widget_forecast_line, forecastLine)
+            } else {
+                views.setViewVisibility(R.id.widget_forecast_line, View.GONE)
+            }
+
+            if (showForecastAndCc && ccDueLine.isNotBlank()) {
                 views.setTextViewText(R.id.widget_cc_due_line, ccDueLine)
                 views.setViewVisibility(R.id.widget_cc_due_line, View.VISIBLE)
             } else {

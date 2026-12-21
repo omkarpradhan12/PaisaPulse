@@ -713,6 +713,98 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     );
   }
 
+  Future<CreditCardExpense> saveCreditCardExpenseEdit({
+    required CreditCardExpense updated,
+    required ExpenseCategory category,
+    required bool wasPaid,
+    DateTime? paidDate,
+  }) async {
+    final db = await instance.database;
+    return await db.transaction((txn) async {
+      final effectivePaidDate = paidDate ?? DateTime.now();
+      CreditCardExpense nextRecord = updated;
+
+      if (!wasPaid && updated.isPaid) {
+        final noteText = updated.note.trim().isNotEmpty
+            ? updated.note.trim()
+            : '${category.name} Paid';
+        final createdId = await txn.insert(
+          'expenses',
+          ExpenseItem(
+            categoryId: updated.categoryId,
+            amount: double.parse(updated.amount.toStringAsFixed(2)),
+            date: effectivePaidDate,
+            note: noteText,
+          ).toMap()
+            ..remove('id'),
+        );
+        nextRecord = updated.copyWith(
+          isPaid: true,
+          paidExpenseId: createdId,
+          paidAt: effectivePaidDate,
+        );
+      } else if (wasPaid && !updated.isPaid) {
+        final prevExpenseId = updated.paidExpenseId;
+        nextRecord = updated.copyWith(
+          isPaid: false,
+          clearPaidInfo: true,
+        );
+        await txn.update(
+          'credit_card_expenses',
+          nextRecord.toMap(),
+          where: 'id = ?',
+          whereArgs: [updated.id],
+        );
+        if (prevExpenseId != null) {
+          final remaining = await txn.query(
+            'credit_card_expenses',
+            columns: ['id'],
+            where: 'paidExpenseId = ?',
+            whereArgs: [prevExpenseId],
+          );
+          if (remaining.isEmpty) {
+            await txn.delete(
+              'expenses',
+              where: 'id = ?',
+              whereArgs: [prevExpenseId],
+            );
+          }
+        }
+        return nextRecord;
+      } else if (wasPaid && updated.isPaid && updated.paidExpenseId != null) {
+        final linkedRows = await txn.query(
+          'credit_card_expenses',
+          columns: ['id'],
+          where: 'paidExpenseId = ?',
+          whereArgs: [updated.paidExpenseId],
+        );
+        if (linkedRows.length <= 1) {
+          final noteText = updated.note.trim().isNotEmpty
+              ? updated.note.trim()
+              : '${category.name} Paid';
+          await txn.update(
+            'expenses',
+            {
+              'categoryId': updated.categoryId,
+              'amount': double.parse(updated.amount.toStringAsFixed(2)),
+              'note': noteText,
+            },
+            where: 'id = ?',
+            whereArgs: [updated.paidExpenseId],
+          );
+        }
+      }
+
+      await txn.update(
+        'credit_card_expenses',
+        nextRecord.toMap(),
+        where: 'id = ?',
+        whereArgs: [updated.id],
+      );
+      return nextRecord;
+    });
+  }
+
   Future<int> deleteCreditCardExpense(int id) async {
     final db = await instance.database;
     return await db.delete(

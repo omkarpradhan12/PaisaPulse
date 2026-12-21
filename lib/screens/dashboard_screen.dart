@@ -2201,6 +2201,30 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                                 color: AppTheme.primaryBlue,
                               ),
                             ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              onTap: () => _openPayCreditCardBillDialog(pool),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.primaryGreen
+                                      .withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Text(
+                                  'Pay',
+                                  style: TextStyle(
+                                    color: AppTheme.primaryGreen,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
                             const SizedBox(width: 2),
                             Icon(
                               Icons.chevron_right,

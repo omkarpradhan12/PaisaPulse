@@ -165,33 +165,18 @@ class _CategoryTransactionsSheetState
     final pickerCats = ccCats.isNotEmpty ? ccCats : _allCategories;
     await showDialog(
       context: context,
-      builder: (ctx) => ExpenseEditorDialog(
-        title: 'Edit CC Transaction',
-        expense: ExpenseItem(
-          id: item.id,
-          categoryId: item.categoryId,
-          amount: item.amount,
-          date: item.date,
-          note: item.note,
-        ),
+      builder: (ctx) => CreditCardExpenseEditorDialog(
+        expense: item,
         categories: pickerCats,
-        onSaved: (updated) async {
+        onSaved: (updated, wasPaid) async {
           final targetCat = pickerCats.firstWhere(
             (c) => c.id == updated.categoryId,
             orElse: () => widget.category,
           );
-          final nextMonthKey = ExpenseCategory.billingMonthKeyFor(
-            updated.date,
-            billingDay: targetCat.billingDay,
-          );
-          await _dbHelper.updateCreditCardExpense(
-            item.copyWith(
-              categoryId: updated.categoryId,
-              amount: updated.amount,
-              date: updated.date,
-              note: updated.note,
-              billingMonthKey: nextMonthKey,
-            ),
+          await _dbHelper.saveCreditCardExpenseEdit(
+            updated: updated,
+            category: targetCat,
+            wasPaid: wasPaid,
           );
           await WidgetSyncService.sync();
           await _load();
@@ -392,7 +377,6 @@ class _CategoryTransactionsSheetState
               : item.billingMonthKey;
           return SwipeToEditTile(
             dismissKey: ValueKey('sheet_cc_${item.id ?? index}'),
-            enabled: !item.isPaid,
             margin: const EdgeInsets.only(bottom: 10),
             onEdit: () => _editCcExpense(item),
             child: Container(
@@ -465,29 +449,27 @@ class _CategoryTransactionsSheetState
                       ),
                     ],
                   ),
-                  if (!item.isPaid) ...[
+                  IconButton(
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 18,
+                      color: AppTheme.primaryGreen,
+                    ),
+                    tooltip: 'Edit CC transaction',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _editCcExpense(item),
+                  ),
+                  if (!item.isPaid && item.id != null)
                     IconButton(
                       icon: const Icon(
-                        Icons.edit_outlined,
+                        Icons.close,
                         size: 18,
-                        color: AppTheme.primaryGreen,
+                        color: AppTheme.primaryRed,
                       ),
-                      tooltip: 'Edit CC transaction',
+                      tooltip: 'Delete CC transaction',
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => _editCcExpense(item),
+                      onPressed: () => _deleteCcExpense(item.id!),
                     ),
-                    if (item.id != null)
-                      IconButton(
-                        icon: const Icon(
-                          Icons.close,
-                          size: 18,
-                          color: AppTheme.primaryRed,
-                        ),
-                        tooltip: 'Delete CC transaction',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => _deleteCcExpense(item.id!),
-                      ),
-                  ],
                 ],
               ),
             ),

@@ -389,6 +389,63 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<CreditCardExpense> saveCreditCardExpenseEdit({
+    required CreditCardExpense updated,
+    required ExpenseCategory category,
+    required bool wasPaid,
+    DateTime? paidDate,
+  }) async {
+    final effectivePaidDate = paidDate ?? DateTime.now();
+    var nextRecord = updated;
+    if (!wasPaid && updated.isPaid) {
+      final created = await createExpense(
+        ExpenseItem(
+          categoryId: updated.categoryId,
+          amount: double.parse(updated.amount.toStringAsFixed(2)),
+          date: effectivePaidDate,
+          note: updated.note.trim().isNotEmpty
+              ? updated.note.trim()
+              : '${category.name} Paid',
+        ),
+      );
+      nextRecord = updated.copyWith(
+        isPaid: true,
+        paidExpenseId: created.id,
+        paidAt: effectivePaidDate,
+      );
+    } else if (wasPaid && !updated.isPaid) {
+      final prevExpenseId = updated.paidExpenseId;
+      nextRecord = updated.copyWith(isPaid: false, clearPaidInfo: true);
+      await updateCreditCardExpense(nextRecord);
+      if (prevExpenseId != null &&
+          !creditCardExpenses.any((e) => e.paidExpenseId == prevExpenseId)) {
+        expenses.removeWhere((e) => e.id == prevExpenseId);
+      }
+      return nextRecord;
+    } else if (wasPaid && updated.isPaid && updated.paidExpenseId != null) {
+      final linkedCount = creditCardExpenses
+          .where((e) => e.paidExpenseId == updated.paidExpenseId)
+          .length;
+      if (linkedCount <= 1) {
+        final expIdx = expenses.indexWhere((e) => e.id == updated.paidExpenseId);
+        if (expIdx != -1) {
+          expenses[expIdx] = ExpenseItem(
+            id: updated.paidExpenseId,
+            categoryId: updated.categoryId,
+            amount: double.parse(updated.amount.toStringAsFixed(2)),
+            date: expenses[expIdx].date,
+            note: updated.note.trim().isNotEmpty
+                ? updated.note.trim()
+                : '${category.name} Paid',
+          );
+        }
+      }
+    }
+    await updateCreditCardExpense(nextRecord);
+    return nextRecord;
+  }
+
+  @override
   Future<int> deleteCreditCardExpense(int id) async {
     final before = creditCardExpenses.length;
     creditCardExpenses.removeWhere((e) => e.id == id);
@@ -2225,11 +2282,46 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Edit CC Transaction'), findsOneWidget);
+    expect(find.text('Billing Pool'), findsOneWidget);
+    expect(find.text('Mark Paid Now'), findsOneWidget);
+
     await tester.enterText(find.byType(TextField).first, '1250');
+
+    // Change billing pool to current month explicitly
+    final currentMonthKey = ExportService.monthKeyFor(now);
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    final curMonthDate = DateTime(now.year, now.month, 1);
+    final curMonthLabel =
+        '${const ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][curMonthDate.month - 1]} ${curMonthDate.year}';
+    await tester.tap(find.text(curMonthLabel).last);
+    await tester.pumpAndSettle();
+
+    // Toggle Mark Paid Now -> creates a live expense & clears unpaid CC balance
+    final liveCountBefore = fakeDb.expenses.length;
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
     expect(fakeDb.creditCardExpenses.single.amount, 1250);
-    expect(find.text('₹ 1,250'), findsWidgets);
+    expect(fakeDb.creditCardExpenses.single.billingMonthKey, currentMonthKey);
+    expect(fakeDb.creditCardExpenses.single.isPaid, isTrue);
+    expect(fakeDb.creditCardExpenses.single.paidExpenseId, isNotNull);
+    expect(fakeDb.expenses.length, liveCountBefore + 1);
+    expect(fakeDb.expenses.any((e) => e.note == 'Bookstore' && e.amount == 1250), isTrue);
+    expect(find.text('CC Pool · ₹ 0'), findsOneWidget);
+
+    // Toggle back to unpaid -> removes the single linked live expense & restores CC pool
+    await tester.drag(find.text('Bookstore'), const Offset(-320, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.creditCardExpenses.single.isPaid, isFalse);
+    expect(fakeDb.expenses.length, liveCountBefore);
+    expect(find.text('Pay Bill'), findsOneWidget);
   });
 }

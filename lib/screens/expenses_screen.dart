@@ -167,6 +167,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ? _selectedCategoryId
         : null;
 
+    final ccSummaries = CreditCardBillSummary.buildUnpaidSummaries(
+      _categories,
+      _allCcExpenses,
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Expenses'),
@@ -372,6 +377,75 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             ),
           ),
 
+          if (_showCreditCardPool && ccSummaries.isNotEmpty)
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: ccSummaries.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, idx) {
+                  final summary = ccSummaries[idx];
+                  final parsed = DateTime.tryParse('${summary.billingMonthKey}-01');
+                  final mLabel = parsed != null
+                      ? DateFormat('MMM yy').format(parsed)
+                      : summary.billingMonthKey;
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.getCardColor(context),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: (summary.isDueNow
+                                ? AppTheme.primaryYellow
+                                : AppTheme.primaryBlue)
+                            .withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '${summary.category.name} · $mLabel (${_formatCurrency(summary.totalAmount)})',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: () => _payCcPoolSummary(summary),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.primaryGreen,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Text(
+                              'Pay Bill',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+
           // Expenses List
           Expanded(
             child: _showCreditCardPool
@@ -498,7 +572,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     return SwipeToEditTile(
       dismissKey: ValueKey('cc_exp_${expense.id ?? expense.date.microsecondsSinceEpoch}'),
-      enabled: !expense.isPaid,
       margin: const EdgeInsets.only(bottom: 12),
       onEdit: () => _showEditCcExpenseDialog(expense),
       child: Container(
@@ -612,25 +685,23 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               ],
             ),
           ),
-          if (!expense.isPaid || expense.id != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!expense.isPaid)
-                    _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
-                      _showEditCcExpenseDialog(expense);
-                    }),
-                  if (!expense.isPaid && expense.id != null)
-                    const SizedBox(width: 8),
-                  if (expense.id != null)
-                    _buildActionBtn(Icons.close, AppTheme.primaryRed, () {
-                      _deleteCcExpense(expense.id!);
-                    }),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
+                  _showEditCcExpenseDialog(expense);
+                }),
+                if (!expense.isPaid && expense.id != null) ...[
+                  const SizedBox(width: 8),
+                  _buildActionBtn(Icons.close, AppTheme.primaryRed, () {
+                    _deleteCcExpense(expense.id!);
+                  }),
                 ],
-              ),
+              ],
             ),
+          ),
         ],
       ),
     ),
@@ -743,39 +814,64 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final pickerCats = ccCats.isNotEmpty ? ccCats : _categories;
     await showDialog(
       context: context,
-      builder: (context) => ExpenseEditorDialog(
-        title: 'Edit CC Transaction',
-        expense: ExpenseItem(
-          id: expense.id,
-          categoryId: expense.categoryId,
-          amount: expense.amount,
-          date: expense.date,
-          note: expense.note,
-        ),
+      builder: (context) => CreditCardExpenseEditorDialog(
+        expense: expense,
         categories: pickerCats,
-        onSaved: (updated) async {
+        onSaved: (updated, wasPaid) async {
           final targetCat = pickerCats.firstWhere(
             (c) => c.id == updated.categoryId,
             orElse: () => pickerCats.first,
           );
-          final nextMonthKey = ExpenseCategory.billingMonthKeyFor(
-            updated.date,
-            billingDay: targetCat.billingDay,
-          );
-          await _dbHelper.updateCreditCardExpense(
-            expense.copyWith(
-              categoryId: updated.categoryId,
-              amount: updated.amount,
-              date: updated.date,
-              note: updated.note,
-              billingMonthKey: nextMonthKey,
-            ),
+          await _dbHelper.saveCreditCardExpenseEdit(
+            updated: updated,
+            category: targetCat,
+            wasPaid: wasPaid,
           );
           await WidgetSyncService.sync();
           if (mounted) _loadData();
         },
       ),
     );
+  }
+
+  Future<void> _payCcPoolSummary(CreditCardBillSummary summary) async {
+    final parsed = DateTime.tryParse('${summary.billingMonthKey}-01');
+    final mLabel = parsed != null
+        ? DateFormat('MMM yyyy').format(parsed)
+        : summary.billingMonthKey;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.getCardColor(ctx),
+        title: Text('Pay ${summary.category.name} Pool'),
+        content: Text(
+          'Mark $mLabel (${summary.items.length} swipe${summary.items.length == 1 ? '' : 's'}) paid for ${_formatCurrency(summary.totalAmount)} and record it into live expenses?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: AppTheme.getTextMuted(ctx)),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Mark Paid'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _dbHelper.payCreditCardBill(
+      category: summary.category,
+      billingMonthKey: summary.billingMonthKey,
+      amount: summary.totalAmount,
+      paidDate: DateTime.now(),
+      note: '${summary.category.name} Bill ($mLabel)',
+    );
+    await WidgetSyncService.sync();
+    if (mounted) _loadData();
   }
 
   Widget _buildActionBtn(IconData icon, Color color, VoidCallback onTap) {
