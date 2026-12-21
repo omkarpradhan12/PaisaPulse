@@ -71,7 +71,7 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                     "updateGlanceWidget" -> {
-                        PaisaPulseWidgetProvider.updateAllWidgets(this)
+                        PaisaPulseWidgetProvider.updateAllWidgets(this@MainActivity)
                         result.success(true)
                     }
                     else -> result.notImplemented()
