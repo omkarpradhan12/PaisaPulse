@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../database/db_helper.dart';
 import '../main.dart';
 import '../models.dart';
+import 'receipt_storage_service.dart';
 
 enum BackupRestoreMode { replace, merge }
 
@@ -32,8 +33,10 @@ class ParsedBackup {
   final List<Trip> trips;
   final List<TripExpense> tripExpenses;
   final List<MonthlyIncome> monthlyIncomes;
+  final List<CreditCardExpense> creditCardExpenses;
   final Map<String, dynamic> preferences;
   final List<ExportedFileBackup> exportedFiles;
+  final List<ExportedFileBackup> tripReceipts;
 
   const ParsedBackup({
     required this.schemaVersion,
@@ -45,17 +48,22 @@ class ParsedBackup {
     required this.trips,
     required this.tripExpenses,
     this.monthlyIncomes = const [],
+    this.creditCardExpenses = const [],
     required this.preferences,
     required this.exportedFiles,
+    this.tripReceipts = const [],
   });
 }
 
 class BackupService {
   static const MethodChannel _backupChannel =
       MethodChannel('com.example.paisa_pulse/backup');
-  static const int currentBackupVersion = 2;
+  static const int currentBackupVersion = 3;
 
-  static Future<String> buildBackupJson({bool includeXlsxFiles = true}) async {
+  static Future<String> buildBackupJson({
+    bool includeXlsxFiles = true,
+    bool includeReceiptPhotos = true,
+  }) async {
     final db = DatabaseHelper.instance;
     final categories = await db.readAllCategories();
     final expenses = await db.readAllExpenses();
@@ -64,6 +72,7 @@ class BackupService {
     final trips = await db.readAllTrips();
     final tripExpenses = await db.readAllTripExpenses();
     final monthlyIncomes = await db.readAllMonthlyIncomes();
+    final creditCardExpenses = await db.readAllCreditCardExpenses();
 
     final prefs = await SharedPreferences.getInstance();
     final preferences = <String, dynamic>{
@@ -90,6 +99,24 @@ class BackupService {
       }
     }
 
+    final tripReceipts = <Map<String, String>>[];
+    if (includeReceiptPhotos) {
+      final seenReceipts = <String>{};
+      for (final te in tripExpenses) {
+        final stored = te.receiptImagePath;
+        if (stored == null || stored.isEmpty) continue;
+        final name = p.basename(stored);
+        if (!seenReceipts.add(name)) continue;
+        final file = await ReceiptStorageService.resolveReceiptFile(stored);
+        if (file != null && file.existsSync()) {
+          tripReceipts.add({
+            'fileName': name,
+            'bytesBase64': base64Encode(file.readAsBytesSync()),
+          });
+        }
+      }
+    }
+
     final payload = <String, dynamic>{
       'app': 'PaisaPulse',
       'backupVersion': currentBackupVersion,
@@ -101,8 +128,10 @@ class BackupService {
       'trips': trips.map((t) => t.toMap()).toList(),
       'tripExpenses': tripExpenses.map((te) => te.toMap()).toList(),
       'monthlyIncomes': monthlyIncomes.map((i) => i.toMap()).toList(),
+      'creditCardExpenses': creditCardExpenses.map((c) => c.toMap()).toList(),
       'preferences': preferences,
       'exportedFiles': exportedFiles,
+      'tripReceipts': tripReceipts,
     };
 
     return const JsonEncoder.withIndent('  ').convert(payload);
@@ -186,6 +215,8 @@ class BackupService {
         readList('tripExpenses').map(TripExpense.fromMap).toList();
     final monthlyIncomes =
         readList('monthlyIncomes').map(MonthlyIncome.fromMap).toList();
+    final creditCardExpenses =
+        readList('creditCardExpenses').map(CreditCardExpense.fromMap).toList();
 
     final prefsRaw = decoded['preferences'];
     final preferences = prefsRaw is Map
@@ -204,6 +235,16 @@ class BackupService {
       );
     }
 
+    final tripReceipts = <ExportedFileBackup>[];
+    for (final fileMap in readList('tripReceipts')) {
+      final name = p.basename((fileMap['fileName'] as String? ?? '').trim());
+      final b64 = fileMap['bytesBase64'] as String?;
+      if (name.isEmpty || b64 == null) continue;
+      tripReceipts.add(
+        ExportedFileBackup(fileName: name, bytes: base64Decode(b64)),
+      );
+    }
+
     return ParsedBackup(
       schemaVersion: version,
       exportedAt: exportedAt,
@@ -214,8 +255,10 @@ class BackupService {
       trips: trips,
       tripExpenses: tripExpenses,
       monthlyIncomes: monthlyIncomes,
+      creditCardExpenses: creditCardExpenses,
       preferences: preferences,
       exportedFiles: exportedFiles,
+      tripReceipts: tripReceipts,
     );
   }
 
@@ -233,6 +276,7 @@ class BackupService {
       trips: backup.trips,
       tripExpenses: backup.tripExpenses,
       monthlyIncomes: backup.monthlyIncomes,
+      creditCardExpenses: backup.creditCardExpenses,
       replaceExisting: replace,
     );
 
@@ -254,6 +298,21 @@ class BackupService {
         target
           ..createSync(recursive: true)
           ..writeAsBytesSync(fileBackup.bytes, flush: true);
+      }
+    }
+
+    final receiptsDir = await ReceiptStorageService.getReceiptsDirectory();
+    if (replace) {
+      for (final existing in receiptsDir.listSync().whereType<File>()) {
+        existing.deleteSync();
+      }
+    }
+    for (final receiptBackup in backup.tripReceipts) {
+      final target = File(p.join(receiptsDir.path, receiptBackup.fileName));
+      if (replace || !target.existsSync()) {
+        target
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(receiptBackup.bytes, flush: true);
       }
     }
 

@@ -13,10 +13,13 @@ import 'package:paisa_pulse/database/db_helper.dart';
 import 'package:paisa_pulse/main.dart';
 import 'package:paisa_pulse/models.dart';
 import 'package:paisa_pulse/screens/dashboard_screen.dart';
+import 'package:paisa_pulse/screens/trips_screen.dart';
 import 'package:paisa_pulse/services/backup_service.dart';
 import 'package:paisa_pulse/services/export_service.dart';
+import 'package:paisa_pulse/services/widget_sync_service.dart';
 import 'package:paisa_pulse/theme.dart';
 import 'package:paisa_pulse/widgets/interactive_pie_chart.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 class FakeDatabaseHelper extends DatabaseHelper {
   FakeDatabaseHelper() : super.forTest();
@@ -27,6 +30,7 @@ class FakeDatabaseHelper extends DatabaseHelper {
   int _nextStatId = 1;
   int _nextTripId = 1;
   int _nextTripExpenseId = 1;
+  int _nextCreditCardExpenseId = 1;
 
   final List<ExpenseCategory> categories = [
     ExpenseCategory(
@@ -49,6 +53,7 @@ class FakeDatabaseHelper extends DatabaseHelper {
   final List<Trip> trips = [];
   final List<TripExpense> tripExpenses = [];
   final Map<String, MonthlyIncome> monthlyIncomes = {};
+  final List<CreditCardExpense> creditCardExpenses = [];
 
   @override
   Future<Database> get database => throw UnimplementedError('Not needed in fake');
@@ -62,6 +67,8 @@ class FakeDatabaseHelper extends DatabaseHelper {
       iconCodePoint: category.iconCodePoint,
       iconFontFamily: category.iconFontFamily,
       monthlyBudget: category.monthlyBudget,
+      isCreditCard: category.isCreditCard,
+      billingDay: category.billingDay,
     );
     categories.add(created);
     return created;
@@ -358,6 +365,68 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<CreditCardExpense> createCreditCardExpense(
+    CreditCardExpense expense,
+  ) async {
+    final created = expense.copyWith(id: _nextCreditCardExpenseId++);
+    creditCardExpenses.add(created);
+    return created;
+  }
+
+  @override
+  Future<List<CreditCardExpense>> readAllCreditCardExpenses() async {
+    final list = List<CreditCardExpense>.from(creditCardExpenses)
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
+  }
+
+  @override
+  Future<int> updateCreditCardExpense(CreditCardExpense expense) async {
+    final idx = creditCardExpenses.indexWhere((e) => e.id == expense.id);
+    if (idx == -1) return 0;
+    creditCardExpenses[idx] = expense;
+    return 1;
+  }
+
+  @override
+  Future<int> deleteCreditCardExpense(int id) async {
+    final before = creditCardExpenses.length;
+    creditCardExpenses.removeWhere((e) => e.id == id);
+    return before - creditCardExpenses.length;
+  }
+
+  @override
+  Future<ExpenseItem> payCreditCardBill({
+    required ExpenseCategory category,
+    required String billingMonthKey,
+    required double amount,
+    required DateTime paidDate,
+    required String note,
+  }) async {
+    final created = await createExpense(
+      ExpenseItem(
+        categoryId: category.id!,
+        amount: double.parse(amount.toStringAsFixed(2)),
+        date: paidDate,
+        note: note,
+      ),
+    );
+    for (var i = 0; i < creditCardExpenses.length; i++) {
+      final item = creditCardExpenses[i];
+      if (item.categoryId == category.id &&
+          item.billingMonthKey == billingMonthKey &&
+          !item.isPaid) {
+        creditCardExpenses[i] = item.copyWith(
+          isPaid: true,
+          paidExpenseId: created.id,
+          paidAt: paidDate,
+        );
+      }
+    }
+    return created;
+  }
+
+  @override
   Future<void> restoreBackupData({
     required List<ExpenseCategory> categories,
     required List<ExpenseItem> expenses,
@@ -366,9 +435,13 @@ class FakeDatabaseHelper extends DatabaseHelper {
     required List<Trip> trips,
     required List<TripExpense> tripExpenses,
     List<MonthlyIncome> monthlyIncomes = const [],
+    List<CreditCardExpense> creditCardExpenses = const [],
     required bool replaceExisting,
   }) async {
     if (replaceExisting) {
+      this.creditCardExpenses
+        ..clear()
+        ..addAll(creditCardExpenses);
       this.monthlyIncomes.clear();
       for (final inc in monthlyIncomes) {
         this.monthlyIncomes[inc.monthKey] = inc;
@@ -477,6 +550,22 @@ class FakeDatabaseHelper extends DatabaseHelper {
 
     for (final inc in monthlyIncomes) {
       this.monthlyIncomes.putIfAbsent(inc.monthKey, () => inc);
+    }
+
+    final ccSigs = {
+      for (final c in this.creditCardExpenses)
+        '${c.categoryId}|${c.amount}|${c.date.toIso8601String()}|${c.note}|${c.billingMonthKey}|${c.isPaid}',
+    };
+    for (final c in creditCardExpenses) {
+      final mappedCatId = catIdMap[c.categoryId];
+      if (mappedCatId == null) continue;
+      final sig =
+          '$mappedCatId|${c.amount}|${c.date.toIso8601String()}|${c.note}|${c.billingMonthKey}|${c.isPaid}';
+      if (ccSigs.add(sig)) {
+        await createCreditCardExpense(
+          c.copyWith(categoryId: mappedCatId, clearPaidInfo: true),
+        );
+      }
     }
   }
 
@@ -1751,5 +1840,190 @@ void main() {
     final parsed = BackupService.parseAndValidateBackup(json);
     expect(parsed.monthlyIncomes.length, 1);
     expect(parsed.monthlyIncomes.single.amount, 15000);
+  });
+
+  testWidgets(
+      'Credit card category billing cycle, pooling, Mark Paid aggregation, forecast, and v3 backup work end-to-end',
+      (WidgetTester tester) async {
+    expect(
+      ExpenseCategory.billingMonthKeyFor(DateTime(2026, 1, 10), billingDay: 1),
+      '2026-02',
+    );
+    expect(
+      ExpenseCategory.billingMonthKeyFor(DateTime(2026, 1, 10), billingDay: 15),
+      '2026-01',
+    );
+    expect(
+      ExpenseCategory.billingMonthKeyFor(DateTime(2026, 1, 15), billingDay: 15),
+      '2026-02',
+    );
+
+    final now = DateTime.now();
+    final currentMonthKey = ExportService.monthKeyFor(now);
+    final nextMonthDate = DateTime(now.year, now.month + 1, 1);
+    final nextMonthKey = ExportService.monthKeyFor(nextMonthDate);
+
+    final ccCat = await fakeDb.createCategory(
+      ExpenseCategory(
+        name: 'HDFC Card',
+        colorValue: 0xFF2563EB,
+        iconCodePoint: Icons.credit_card.codePoint,
+        isCreditCard: true,
+        billingDay: 1,
+      ),
+    );
+    await fakeDb.upsertMonthlyIncome(currentMonthKey, 20000);
+    await fakeDb.createExpense(
+      ExpenseItem(
+        categoryId: 1,
+        amount: 2000,
+        date: DateTime(now.year, now.month, 1),
+        note: 'Initial food',
+      ),
+    );
+    await fakeDb.createCreditCardExpense(
+      CreditCardExpense(
+        categoryId: ccCat.id!,
+        amount: 1500,
+        date: DateTime(now.year, now.month - 1, 12),
+        billingMonthKey: currentMonthKey,
+        note: 'Last month dinner',
+      ),
+    );
+    await fakeDb.createCreditCardExpense(
+      CreditCardExpense(
+        categoryId: ccCat.id!,
+        amount: 500,
+        date: DateTime(now.year, now.month - 1, 20),
+        billingMonthKey: currentMonthKey,
+        note: 'Last month cab',
+      ),
+    );
+    await fakeDb.createCreditCardExpense(
+      CreditCardExpense(
+        categoryId: ccCat.id!,
+        amount: 1200,
+        date: DateTime(now.year, now.month, 5),
+        billingMonthKey: nextMonthKey,
+        note: 'Next cycle flight',
+      ),
+    );
+
+    // Deferred CC swipes must NOT pollute live expenses yet
+    expect(fakeDb.expenses.length, 1);
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Forecast & CC bill reminder & upcoming pool are visible on Dashboard
+    expect(find.textContaining('Pace:'), findsOneWidget);
+    expect(find.textContaining('Forecast:'), findsOneWidget);
+    expect(find.text('HDFC Card Bill Due'), findsOneWidget);
+    expect(find.text('Next-Month Credit Card Pool'), findsOneWidget);
+    expect(find.text('Mark Paid'), findsOneWidget);
+
+    // Mark due CC bill paid -> creates 1 aggregated ₹ 2,000 expense in live expenses
+    await tester.tap(find.text('Mark Paid'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm Paid'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.expenses.length, 2);
+    expect(
+      fakeDb.expenses.where((e) => e.categoryId == ccCat.id).single.amount,
+      2000,
+    );
+    expect(find.text('HDFC Card Bill Due'), findsNothing);
+
+    // Verify WidgetSyncService populated SharedPreferences snapshot
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(WidgetSyncService.keyMonthSpent), isNotEmpty);
+    expect(prefs.getString(WidgetSyncService.keyForecastText), isNotEmpty);
+    expect(prefs.getString(WidgetSyncService.keyCcDueText), '');
+
+    // Verify Backup v3 includes creditCardExpenses
+    final json = await BackupService.buildBackupJson(includeXlsxFiles: false);
+    final parsed = BackupService.parseAndValidateBackup(json);
+    expect(parsed.creditCardExpenses.length, 3);
+    expect(parsed.categories.any((c) => c.name == 'HDFC Card' && c.isCreditCard), isTrue);
+  });
+
+  testWidgets(
+      'Tapping category on Dashboard opens in-place transactions sheet & Trip settlements generate UPI QR',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    await fakeDb.createExpense(
+      ExpenseItem(
+        categoryId: 1,
+        amount: 350,
+        date: now,
+        note: 'Filter Coffee & Dosa',
+      ),
+    );
+    final trip = await fakeDb.createTrip(
+      Trip(
+        name: 'Coorg Drive',
+        peopleCount: 2,
+        participants: const ['Me', 'Rahul'],
+        participantUpiIds: const {'Rahul': 'rahul@okaxis'},
+        startDate: now,
+      ),
+    );
+    final receiptExp = await fakeDb.createTripExpense(
+      TripExpense(
+        tripId: trip.id!,
+        categoryId: 1,
+        amount: 1000,
+        date: now,
+        note: 'Homestay',
+        splitMode: TripSplitMode.split,
+        paidBy: 'Rahul',
+        receiptImagePath: 'trip_receipts/stay.jpg',
+      ),
+    );
+    expect(receiptExp.receiptImagePath, 'trip_receipts/stay.jpg');
+    expect(
+      buildTripUpiUri(
+        upiId: 'rahul@okaxis',
+        payeeName: 'Rahul',
+        amount: 500,
+        tripName: 'Coorg Drive',
+      ),
+      'upi://pay?pa=rahul%40okaxis&pn=Rahul&am=500.00&cu=INR&tn=PaisaPulse+-+Coorg+Drive',
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Tap Food legend row -> opens in-place sheet without switching tabs
+    final foodLegend = find.widgetWithText(InkWell, 'Food').first;
+    await tester.ensureVisible(foodLegend);
+    await tester.pumpAndSettle();
+    await tester.tap(foodLegend);
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 main (₹ 350)'), findsOneWidget);
+    expect(find.text('Trips (1)'), findsOneWidget);
+    expect(find.text('Filter Coffee & Dosa'), findsNWidgets(2));
+
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pumpAndSettle();
+
+    // Navigate to Trips -> Coorg Drive -> Balances -> tap settlement to open QR
+    await tester.tap(find.text('Trips'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Coorg Drive'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Rahul').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.qr_code_2_rounded).first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.text('rahul@okaxis'), findsOneWidget);
+    expect(find.text('Copy UPI'), findsOneWidget);
   });
 }

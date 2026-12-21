@@ -84,6 +84,8 @@ class ExpenseCategory {
   final int iconCodePoint;
   final String? iconFontFamily;
   final double? monthlyBudget;
+  final bool isCreditCard;
+  final int billingDay;
 
   ExpenseCategory({
     this.id,
@@ -92,10 +94,22 @@ class ExpenseCategory {
     required this.iconCodePoint,
     this.iconFontFamily,
     this.monthlyBudget,
-  });
+    this.isCreditCard = false,
+    int billingDay = 1,
+  }) : billingDay = billingDay.clamp(1, 28);
 
   Color get color => Color(colorValue);
   IconData get icon => _iconByCodePoint[iconCodePoint] ?? Icons.category;
+
+  /// Computes the target billing cycle month (`yyyy-MM`) for a transaction date.
+  /// With default `billingDay = 1`, all current-month transactions pool into next month.
+  static String billingMonthKeyFor(DateTime txDate, {int billingDay = 1}) {
+    final safeDay = billingDay.clamp(1, 28);
+    final dueMonth = txDate.day >= safeDay
+        ? DateTime(txDate.year, txDate.month + 1, 1)
+        : DateTime(txDate.year, txDate.month, 1);
+    return '${dueMonth.year}-${dueMonth.month.toString().padLeft(2, '0')}';
+  }
 
   ExpenseCategory copyWith({
     int? id,
@@ -105,6 +119,8 @@ class ExpenseCategory {
     String? iconFontFamily,
     double? monthlyBudget,
     bool clearMonthlyBudget = false,
+    bool? isCreditCard,
+    int? billingDay,
   }) {
     return ExpenseCategory(
       id: id ?? this.id,
@@ -114,6 +130,8 @@ class ExpenseCategory {
       iconFontFamily: iconFontFamily ?? this.iconFontFamily,
       monthlyBudget:
           clearMonthlyBudget ? null : (monthlyBudget ?? this.monthlyBudget),
+      isCreditCard: isCreditCard ?? this.isCreditCard,
+      billingDay: billingDay ?? this.billingDay,
     );
   }
 
@@ -125,10 +143,14 @@ class ExpenseCategory {
       'iconCodePoint': iconCodePoint,
       'iconFontFamily': iconFontFamily,
       'monthlyBudget': monthlyBudget,
+      'isCreditCard': isCreditCard ? 1 : 0,
+      'billingDay': billingDay,
     };
   }
 
   factory ExpenseCategory.fromMap(Map<String, dynamic> map) {
+    final rawCc = map['isCreditCard'];
+    final isCc = rawCc is bool ? rawCc : ((rawCc as num? ?? 0).toInt() == 1);
     return ExpenseCategory(
       id: map['id'],
       name: map['name'],
@@ -136,6 +158,8 @@ class ExpenseCategory {
       iconCodePoint: map['iconCodePoint'],
       iconFontFamily: map['iconFontFamily'],
       monthlyBudget: (map['monthlyBudget'] as num?)?.toDouble(),
+      isCreditCard: isCc,
+      billingDay: (map['billingDay'] as num?)?.toInt() ?? 1,
     );
   }
 }
@@ -349,6 +373,154 @@ class MonthlyIncome {
   }
 }
 
+class CreditCardExpense {
+  final int? id;
+  final int categoryId;
+  final double amount;
+  final DateTime date;
+  final String note;
+  final String billingMonthKey;
+  final bool isPaid;
+  final int? paidExpenseId;
+  final DateTime? paidAt;
+
+  CreditCardExpense({
+    this.id,
+    required this.categoryId,
+    required this.amount,
+    required this.date,
+    required this.note,
+    required this.billingMonthKey,
+    this.isPaid = false,
+    this.paidExpenseId,
+    this.paidAt,
+  });
+
+  CreditCardExpense copyWith({
+    int? id,
+    int? categoryId,
+    double? amount,
+    DateTime? date,
+    String? note,
+    String? billingMonthKey,
+    bool? isPaid,
+    int? paidExpenseId,
+    bool clearPaidInfo = false,
+    DateTime? paidAt,
+  }) {
+    return CreditCardExpense(
+      id: id ?? this.id,
+      categoryId: categoryId ?? this.categoryId,
+      amount: amount ?? this.amount,
+      date: date ?? this.date,
+      note: note ?? this.note,
+      billingMonthKey: billingMonthKey ?? this.billingMonthKey,
+      isPaid: isPaid ?? this.isPaid,
+      paidExpenseId:
+          clearPaidInfo ? null : (paidExpenseId ?? this.paidExpenseId),
+      paidAt: clearPaidInfo ? null : (paidAt ?? this.paidAt),
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'categoryId': categoryId,
+      'amount': amount,
+      'date': date.toIso8601String(),
+      'note': note,
+      'billingMonthKey': billingMonthKey,
+      'isPaid': isPaid ? 1 : 0,
+      'paidExpenseId': paidExpenseId,
+      'paidAt': paidAt?.toIso8601String(),
+    };
+  }
+
+  factory CreditCardExpense.fromMap(Map<String, dynamic> map) {
+    final rawPaid = map['isPaid'];
+    final paid = rawPaid is bool
+        ? rawPaid
+        : ((rawPaid as num? ?? 0).toInt() == 1);
+    return CreditCardExpense(
+      id: map['id'] as int?,
+      categoryId: map['categoryId'] as int,
+      amount: (map['amount'] as num).toDouble(),
+      date: DateTime.parse(map['date'] as String),
+      note: (map['note'] as String?) ?? '',
+      billingMonthKey: map['billingMonthKey'] as String,
+      isPaid: paid,
+      paidExpenseId: map['paidExpenseId'] as int?,
+      paidAt: map['paidAt'] != null
+          ? DateTime.parse(map['paidAt'] as String)
+          : null,
+    );
+  }
+}
+
+class CreditCardBillSummary {
+  final ExpenseCategory category;
+  final String billingMonthKey;
+  final List<CreditCardExpense> items;
+  final double totalAmount;
+  final bool isDueNow;
+
+  const CreditCardBillSummary({
+    required this.category,
+    required this.billingMonthKey,
+    required this.items,
+    required this.totalAmount,
+    required this.isDueNow,
+  });
+
+  static List<CreditCardBillSummary> buildUnpaidSummaries(
+    List<ExpenseCategory> categories,
+    List<CreditCardExpense> allItems, {
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final currentMonthKey =
+        '${ref.year}-${ref.month.toString().padLeft(2, '0')}';
+    final catById = {
+      for (final c in categories)
+        if (c.id != null) c.id!: c,
+    };
+
+    final grouped = <String, List<CreditCardExpense>>{};
+    for (final item in allItems) {
+      if (item.isPaid) continue;
+      if (!catById.containsKey(item.categoryId)) continue;
+      final key = '${item.categoryId}|${item.billingMonthKey}';
+      grouped.putIfAbsent(key, () => []).add(item);
+    }
+
+    final result = <CreditCardBillSummary>[];
+    for (final entry in grouped.entries) {
+      final list = List<CreditCardExpense>.from(entry.value)
+        ..sort((a, b) => b.date.compareTo(a.date));
+      final first = list.first;
+      final cat = catById[first.categoryId]!;
+      final total = list.fold<double>(0, (sum, e) => sum + e.amount);
+      final isDue = first.billingMonthKey.compareTo(currentMonthKey) <= 0;
+      result.add(
+        CreditCardBillSummary(
+          category: cat,
+          billingMonthKey: first.billingMonthKey,
+          items: List.unmodifiable(list),
+          totalAmount: total,
+          isDueNow: isDue,
+        ),
+      );
+    }
+
+    result.sort((a, b) {
+      if (a.isDueNow != b.isDueNow) return a.isDueNow ? -1 : 1;
+      final monthCmp = a.billingMonthKey.compareTo(b.billingMonthKey);
+      return monthCmp != 0 ? monthCmp : a.category.name.compareTo(b.category.name);
+    });
+    return result;
+  }
+}
+
 class Trip {
   static const String selfParticipant = 'Me';
 
@@ -357,6 +529,7 @@ class Trip {
   final int peopleCount;
   final List<String> participants;
   final Map<String, int> participantShares;
+  final Map<String, String> participantUpiIds;
   final DateTime startDate;
   final DateTime? endDate;
   final bool isSettled;
@@ -369,6 +542,7 @@ class Trip {
     required this.peopleCount,
     required this.participants,
     required this.participantShares,
+    required this.participantUpiIds,
     required this.startDate,
     this.endDate,
     required this.isSettled,
@@ -382,6 +556,7 @@ class Trip {
     int? peopleCount,
     List<String>? participants,
     Map<String, int>? participantShares,
+    Map<String, String>? participantUpiIds,
     required DateTime startDate,
     DateTime? endDate,
     bool isSettled = false,
@@ -393,12 +568,17 @@ class Trip {
       rawShares: participantShares,
       targetPeopleCount: peopleCount,
     );
+    final normalizedUpi = _normalizeUpiMap(
+      normalizedState.participants,
+      participantUpiIds,
+    );
     return Trip._internal(
       id: id,
       name: name,
       peopleCount: normalizedState.totalShares,
       participants: normalizedState.participants,
       participantShares: normalizedState.shares,
+      participantUpiIds: normalizedUpi,
       startDate: startDate,
       endDate: endDate,
       isSettled: isSettled,
@@ -413,6 +593,39 @@ class Trip {
   int get totalShares => peopleCount;
 
   int get selfShares => sharesFor(selfName);
+
+  String? upiIdFor(String member) {
+    final direct = participantUpiIds[member];
+    if (direct != null && direct.trim().isNotEmpty) return direct.trim();
+    final key = member.trim().toLowerCase();
+    for (final entry in participantUpiIds.entries) {
+      if (entry.key.trim().toLowerCase() == key &&
+          entry.value.trim().isNotEmpty) {
+        return entry.value.trim();
+      }
+    }
+    return null;
+  }
+
+  static Map<String, String> _normalizeUpiMap(
+    List<String> participants,
+    Map<String, String>? raw,
+  ) {
+    if (raw == null || raw.isEmpty) return const {};
+    final canonicalByKey = {
+      for (final p in participants) p.trim().toLowerCase(): p,
+    };
+    final result = <String, String>{};
+    raw.forEach((key, value) {
+      final upi = value.trim();
+      if (upi.isEmpty) return;
+      final canonical = canonicalByKey[key.trim().toLowerCase()] ?? key.trim();
+      if (canonical.isNotEmpty) {
+        result[canonical] = upi;
+      }
+    });
+    return Map<String, String>.unmodifiable(result);
+  }
 
   int sharesFor(String member) {
     final direct = participantShares[member];
@@ -543,6 +756,7 @@ class Trip {
     int? peopleCount,
     List<String>? participants,
     Map<String, int>? participantShares,
+    Map<String, String>? participantUpiIds,
     DateTime? startDate,
     DateTime? endDate,
     bool clearEndDate = false,
@@ -574,6 +788,7 @@ class Trip {
       peopleCount: peopleCount ?? explicitSum,
       participants: nextParticipants,
       participantShares: nextShares,
+      participantUpiIds: participantUpiIds ?? this.participantUpiIds,
       startDate: startDate ?? this.startDate,
       endDate: clearEndDate ? null : (endDate ?? this.endDate),
       isSettled: isSettled ?? this.isSettled,
@@ -591,6 +806,7 @@ class Trip {
       'peopleCount': peopleCount,
       'participants': jsonEncode(participants),
       'participantShares': jsonEncode(participantShares),
+      'participantUpiIds': jsonEncode(participantUpiIds),
       'startDate': startDate.toIso8601String(),
       'endDate': endDate?.toIso8601String(),
       'isSettled': isSettled ? 1 : 0,
@@ -635,12 +851,34 @@ class Trip {
       });
     }
 
+    Map<String, String>? parsedUpis;
+    final rawUpis = map['participantUpiIds'];
+    dynamic decodedUpis = rawUpis;
+    if (rawUpis is String && rawUpis.trim().isNotEmpty) {
+      try {
+        decodedUpis = jsonDecode(rawUpis);
+      } catch (_) {
+        decodedUpis = null;
+      }
+    }
+    if (decodedUpis is Map) {
+      parsedUpis = <String, String>{};
+      decodedUpis.forEach((key, value) {
+        final k = key.toString().trim();
+        final v = value?.toString().trim() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) {
+          parsedUpis![k] = v;
+        }
+      });
+    }
+
     return Trip(
       id: map['id'] as int?,
       name: map['name'] as String,
       peopleCount: people,
       participants: parsedParticipants,
       participantShares: parsedShares,
+      participantUpiIds: parsedUpis,
       startDate: DateTime.parse(map['startDate'] as String),
       endDate: map['endDate'] != null
           ? DateTime.parse(map['endDate'] as String)
@@ -664,6 +902,7 @@ class TripExpense {
   final TripSplitMode splitMode;
   final String paidBy;
   final bool isSettled;
+  final String? receiptImagePath;
 
   ExpenseCategory? category;
 
@@ -677,8 +916,13 @@ class TripExpense {
     this.splitMode = TripSplitMode.split,
     String paidBy = Trip.selfParticipant,
     this.isSettled = false,
+    String? receiptImagePath,
     this.category,
-  }) : paidBy = paidBy.trim().isNotEmpty ? paidBy.trim() : Trip.selfParticipant;
+  }) : paidBy = paidBy.trim().isNotEmpty ? paidBy.trim() : Trip.selfParticipant,
+       receiptImagePath =
+           (receiptImagePath != null && receiptImagePath.trim().isNotEmpty)
+               ? receiptImagePath.trim()
+               : null;
 
   TripExpense copyWith({
     int? id,
@@ -690,6 +934,8 @@ class TripExpense {
     TripSplitMode? splitMode,
     String? paidBy,
     bool? isSettled,
+    String? receiptImagePath,
+    bool clearReceiptImage = false,
     ExpenseCategory? category,
   }) {
     return TripExpense(
@@ -702,6 +948,9 @@ class TripExpense {
       splitMode: splitMode ?? this.splitMode,
       paidBy: paidBy ?? this.paidBy,
       isSettled: isSettled ?? this.isSettled,
+      receiptImagePath: clearReceiptImage
+          ? null
+          : (receiptImagePath ?? this.receiptImagePath),
       category: category ?? this.category,
     );
   }
@@ -717,6 +966,7 @@ class TripExpense {
       'splitMode': splitMode.name,
       'paidBy': paidBy,
       'isSettled': isSettled ? 1 : 0,
+      'receiptImagePath': receiptImagePath,
     };
   }
 
@@ -739,6 +989,7 @@ class TripExpense {
           ? rawPaidBy
           : Trip.selfParticipant,
       isSettled: settled,
+      receiptImagePath: map['receiptImagePath'] as String?,
     );
   }
 }
