@@ -84,7 +84,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       );
 
     final ccResult = _allCcExpenses
-        .where((e) => _matchesFilters(e.categoryId, e.date))
+        .where((e) => !e.isPaid && _matchesFilters(e.categoryId, e.date))
         .toList()
       ..sort(
         (a, b) => _sortAscending
@@ -452,7 +452,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ? (_filteredCcExpenses.isEmpty
                     ? Center(
                         child: Text(
-                          'No credit card transactions yet',
+                          'No unpaid credit card transactions',
                           style: TextStyle(color: AppTheme.getTextMuted(context)),
                         ),
                       )

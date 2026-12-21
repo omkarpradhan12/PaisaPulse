@@ -2297,7 +2297,7 @@ void main() {
     await tester.tap(find.text(curMonthLabel).last);
     await tester.pumpAndSettle();
 
-    // Toggle Mark Paid Now -> creates a live expense & clears unpaid CC balance
+    // Toggle Mark Paid Now -> creates a live expense & removes item from CC Pool
     final liveCountBefore = fakeDb.expenses.length;
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
@@ -2311,17 +2311,12 @@ void main() {
     expect(fakeDb.expenses.length, liveCountBefore + 1);
     expect(fakeDb.expenses.any((e) => e.note == 'Bookstore' && e.amount == 1250), isTrue);
     expect(find.text('CC Pool · ₹ 0'), findsOneWidget);
+    expect(find.text('No unpaid credit card transactions'), findsOneWidget);
+    expect(find.text('Pay Bill'), findsNothing);
 
-    // Toggle back to unpaid -> removes the single linked live expense & restores CC pool
-    await tester.drag(find.text('Bookstore'), const Offset(-320, 0));
+    // Paid item is now visible in Live expenses
+    await tester.tap(find.textContaining('Live ('));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(Switch));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
-
-    expect(fakeDb.creditCardExpenses.single.isPaid, isFalse);
-    expect(fakeDb.expenses.length, liveCountBefore);
-    expect(find.text('Pay Bill'), findsOneWidget);
+    expect(find.text('Bookstore'), findsOneWidget);
   });
 }

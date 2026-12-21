@@ -93,7 +93,7 @@ class _CategoryTransactionsSheetState
         .where((e) => e.categoryId == catId)
         .toList();
     final cc = (await _dbHelper.readAllCreditCardExpenses())
-        .where((e) => e.categoryId == catId)
+        .where((e) => e.categoryId == catId && !e.isPaid)
         .toList();
     final trips = await _dbHelper.readAllTrips();
     final tripNames = <int, String>{
