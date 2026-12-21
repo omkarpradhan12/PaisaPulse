@@ -44,11 +44,12 @@ A personal rupee (`₹`) expense tracker built with Flutter and local SQLite sto
   - **Monthly Budget Suggestions:** When a new month refreshes the database, prompts with editable category budgets pre-filled from multi-month historical spend averages.
   - **Full Data Backup & Restore (v3):** Back up all categories (including credit card settings), main expenses, deferred credit card pools, trip transactions (with optional compressed receipt photos), monthly incomes, report history, preferences, and archived `.xlsx` reports to a single `.json` file (via Share Sheet or Android file picker) and restore with either **Merge** or **Replace All**.
   - **Recent Transactions** preview with quick navigation to the full expense list.
-  - **Light / Dark Theme Toggle** directly from the Dashboard app bar.
+  - **Settings & Tools Gear Menu:** Compact single gear menu (`⚙️`) in the Dashboard app bar houses the animated **Dark / Light Mode** slider toggle, **Export Excel**, **Backup & Restore**, and **Edit Name**.
   - **Exported Reports Viewer & Editor** (responsive side panel on wide screens, inline below on mobile): tap any `.xlsx` report to populate the Dashboard summary cards, Pie Chart, legend, and transactions, add/edit/delete individual records directly inside the `.xlsx` report, share any `.xlsx` report via the native share sheet (`share_plus`), switch back to live data anytime, and rename or delete saved reports.
 
 - **Expense Management**
-  - Add, edit, and delete expenses with amount (`₹`), category, optional note, and date.
+  - Add, edit, and delete expenses with amount (`₹`), category, optional note, and date—plus an **Ongoing Bill Pool vs Paid Bill (Count Now)** toggle when adding under a Credit Card category.
+  - Compact **Live | CC Pool** pill switcher at the top of the Expenses tab to view running unpaid credit card usage and inspect or delete individual pooled CC swipes.
   - Filter expenses by **date range** and **category**, and sort ascending/descending by date.
   - Centered floating action button on the Expenses tab for quick entry without obscuring totals.
   - One-tap **Pin Add Expense Shortcut** action (`Icons.add_to_home_screen`) in the Expenses app bar to pin an **Add Expense** icon directly to your Android home screen.

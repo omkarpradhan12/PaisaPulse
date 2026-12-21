@@ -389,6 +389,63 @@ class FakeDatabaseHelper extends DatabaseHelper {
   }
 
   @override
+  Future<CreditCardExpense> saveCreditCardExpenseEdit({
+    required CreditCardExpense updated,
+    required ExpenseCategory category,
+    required bool wasPaid,
+    DateTime? paidDate,
+  }) async {
+    final effectivePaidDate = paidDate ?? DateTime.now();
+    var nextRecord = updated;
+    if (!wasPaid && updated.isPaid) {
+      final created = await createExpense(
+        ExpenseItem(
+          categoryId: updated.categoryId,
+          amount: double.parse(updated.amount.toStringAsFixed(2)),
+          date: effectivePaidDate,
+          note: updated.note.trim().isNotEmpty
+              ? updated.note.trim()
+              : '${category.name} Paid',
+        ),
+      );
+      nextRecord = updated.copyWith(
+        isPaid: true,
+        paidExpenseId: created.id,
+        paidAt: effectivePaidDate,
+      );
+    } else if (wasPaid && !updated.isPaid) {
+      final prevExpenseId = updated.paidExpenseId;
+      nextRecord = updated.copyWith(isPaid: false, clearPaidInfo: true);
+      await updateCreditCardExpense(nextRecord);
+      if (prevExpenseId != null &&
+          !creditCardExpenses.any((e) => e.paidExpenseId == prevExpenseId)) {
+        expenses.removeWhere((e) => e.id == prevExpenseId);
+      }
+      return nextRecord;
+    } else if (wasPaid && updated.isPaid && updated.paidExpenseId != null) {
+      final linkedCount = creditCardExpenses
+          .where((e) => e.paidExpenseId == updated.paidExpenseId)
+          .length;
+      if (linkedCount <= 1) {
+        final expIdx = expenses.indexWhere((e) => e.id == updated.paidExpenseId);
+        if (expIdx != -1) {
+          expenses[expIdx] = ExpenseItem(
+            id: updated.paidExpenseId,
+            categoryId: updated.categoryId,
+            amount: double.parse(updated.amount.toStringAsFixed(2)),
+            date: expenses[expIdx].date,
+            note: updated.note.trim().isNotEmpty
+                ? updated.note.trim()
+                : '${category.name} Paid',
+          );
+        }
+      }
+    }
+    await updateCreditCardExpense(nextRecord);
+    return nextRecord;
+  }
+
+  @override
   Future<int> deleteCreditCardExpense(int id) async {
     final before = creditCardExpenses.length;
     creditCardExpenses.removeWhere((e) => e.id == id);
@@ -618,6 +675,7 @@ void main() {
 
   tearDown(() {
     AppTheme.useGoogleFonts = true;
+    themeNotifier.value = ThemeMode.dark;
     DashboardScreen.suppressAutoIncomeDialogInTests = false;
     DatabaseHelper.testInstance = null;
   });
@@ -1919,7 +1977,7 @@ void main() {
     expect(find.textContaining('Pace:'), findsOneWidget);
     expect(find.textContaining('Forecast:'), findsOneWidget);
     expect(find.text('HDFC Card Bill Due'), findsOneWidget);
-    expect(find.text('Next-Month Credit Card Pool'), findsOneWidget);
+    expect(find.textContaining('Next-Month Credit Card Pool'), findsOneWidget);
     expect(find.text('Mark Paid'), findsOneWidget);
 
     // Mark due CC bill paid -> creates 1 aggregated ₹ 2,000 expense in live expenses
@@ -2025,5 +2083,240 @@ void main() {
     expect(find.byType(QrImageView), findsOneWidget);
     expect(find.text('rahul@okaxis'), findsOneWidget);
     expect(find.text('Copy UPI'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Gear menu theme slider, UPI Cancel lifecycle safety, CC Paid/Pool toggle & Expenses CC tab',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    await fakeDb.createCategory(
+      ExpenseCategory(
+        name: 'ICICI Card',
+        colorValue: 0xFF2563EB,
+        iconCodePoint: Icons.credit_card.codePoint,
+        isCreditCard: true,
+        billingDay: 1,
+      ),
+    );
+    await fakeDb.createTrip(
+      Trip(
+        name: 'Pondy Weekend',
+        peopleCount: 2,
+        participants: const ['Me', 'Kiran'],
+        startDate: now,
+      ),
+    );
+    await fakeDb.createTripExpense(
+      TripExpense(
+        tripId: 1,
+        categoryId: 1,
+        amount: 600,
+        date: now,
+        note: 'Scooters',
+        splitMode: TripSplitMode.split,
+        paidBy: 'Kiran',
+      ),
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // 1. Gear menu animated theme slider switches theme without assertion errors
+    expect(themeNotifier.value, ThemeMode.dark);
+    await tester.tap(find.byIcon(Icons.settings_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Dark Mode'), findsOneWidget);
+    expect(find.text('Export Excel'), findsOneWidget);
+    expect(find.text('Backup & Restore'), findsOneWidget);
+
+    await tester.tap(find.text('Dark Mode'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(themeNotifier.value, ThemeMode.light);
+    expect(find.text('Light Mode'), findsOneWidget);
+
+    // Dismiss popup menu cleanly
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
+    // 2. Dashboard shows compact CC Used pill and opens Expenses CC tab
+    expect(find.text('CC Pool Used: ₹ 0 unpaid'), findsOneWidget);
+
+    // Switch to Expenses -> add 1 ongoing pool item and 1 Paid Bill (Count Now) item
+    await tester.tap(find.text('Expenses'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '800');
+    await tester.tap(find.byType(DropdownButtonFormField<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ICICI Card').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Ongoing Bill Pool'), findsOneWidget);
+    expect(find.text('Paid Bill (Count Now)'), findsOneWidget);
+    await tester.tap(find.text('Save Expense'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '2400');
+    await tester.tap(find.byType(DropdownButtonFormField<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ICICI Card').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Paid Bill (Count Now)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save Expense'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.expenses.length, 1);
+    expect(fakeDb.expenses.single.amount, 2400);
+    expect(fakeDb.creditCardExpenses.length, 1);
+    expect(fakeDb.creditCardExpenses.single.amount, 800);
+
+    // Switch to compact CC Pool tab inside Expenses
+    await tester.tap(find.textContaining('CC Pool ·'));
+    await tester.pumpAndSettle();
+    expect(find.text('CC UNPAID'), findsOneWidget);
+    expect(find.text('₹ 800'), findsWidgets);
+
+    // 3. Trip UPI ID prompt -> type & Cancel without '_dependents.isEmpty' crash
+    await tester.tap(find.text('Trips'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pondy Weekend'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Balances'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Kiran').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.qr_code_2_rounded).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('UPI ID for Kiran'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'kiran@upi');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('UPI ID for Kiran'), findsNothing);
+  });
+
+  testWidgets(
+      'CC swipe-left edit, Pie slice tooltip & thin slice hiding, and 12-category vertical Bar chart labels',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    // 1. Seed 12 categories (with 1 CC category) to test vertical bar labels & thin pie slice
+    final ccCat = await fakeDb.createCategory(
+      ExpenseCategory(
+        name: 'Amex Rewards',
+        colorValue: 0xFF0284C7,
+        iconCodePoint: Icons.credit_card.codePoint,
+        isCreditCard: true,
+        billingDay: 1,
+      ),
+    );
+    await fakeDb.createExpense(
+      ExpenseItem(categoryId: 1, amount: 5000, date: now, note: 'Groceries'),
+    );
+    await fakeDb.createExpense(
+      ExpenseItem(categoryId: 2, amount: 80, date: now, note: 'Bus'),
+    );
+    for (var i = 0; i < 10; i++) {
+      final extra = await fakeDb.createCategory(
+        ExpenseCategory(
+          name: 'CategoryItem${i + 1}',
+          colorValue: 0xFF10B981,
+          iconCodePoint: Icons.category.codePoint,
+        ),
+      );
+      await fakeDb.createExpense(
+        ExpenseItem(
+          categoryId: extra.id!,
+          amount: (i + 1) * 100.0,
+          date: now,
+          note: 'Item $i',
+        ),
+      );
+    }
+    await fakeDb.createCreditCardExpense(
+      CreditCardExpense(
+        categoryId: ccCat.id!,
+        amount: 950,
+        date: now,
+        billingMonthKey: ExpenseCategory.billingMonthKeyFor(
+          now,
+          billingDay: ccCat.billingDay,
+        ),
+        note: 'Bookstore',
+      ),
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Pie chart hides tiny <5% inside-slice percentage (80 / 10580 = 0.8%) until tapped,
+    // and shows floating tooltip pill when tapping a slice
+    expect(find.text('0.8%'), findsNothing);
+    await tester.ensureVisible(find.byType(InteractivePieChart));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(InteractivePieChart));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('· ₹ '), findsWidgets);
+
+    // Bar chart switches to vertical RotatedBox labels when > 5 categories
+    await tester.ensureVisible(find.text('Bar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BarChart), findsOneWidget);
+    expect(find.byType(RotatedBox), findsWidgets);
+
+    // Swipe left on a CC transaction in Expenses -> CC Pool opens Edit CC Transaction
+    await tester.tap(find.text('Expenses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('CC Pool ·'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bookstore'), findsOneWidget);
+    await tester.drag(find.text('Bookstore'), const Offset(-320, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Edit CC Transaction'), findsOneWidget);
+    expect(find.text('Billing Pool'), findsOneWidget);
+    expect(find.text('Mark Paid Now'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, '1250');
+
+    // Change billing pool to current month explicitly
+    final currentMonthKey = ExportService.monthKeyFor(now);
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    final curMonthDate = DateTime(now.year, now.month, 1);
+    final curMonthLabel =
+        '${const ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][curMonthDate.month - 1]} ${curMonthDate.year}';
+    await tester.tap(find.text(curMonthLabel).last);
+    await tester.pumpAndSettle();
+
+    // Toggle Mark Paid Now -> creates a live expense & removes item from CC Pool
+    final liveCountBefore = fakeDb.expenses.length;
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.creditCardExpenses.single.amount, 1250);
+    expect(fakeDb.creditCardExpenses.single.billingMonthKey, currentMonthKey);
+    expect(fakeDb.creditCardExpenses.single.isPaid, isTrue);
+    expect(fakeDb.creditCardExpenses.single.paidExpenseId, isNotNull);
+    expect(fakeDb.expenses.length, liveCountBefore + 1);
+    expect(fakeDb.expenses.any((e) => e.note == 'Bookstore' && e.amount == 1250), isTrue);
+    expect(find.text('CC Pool · ₹ 0'), findsOneWidget);
+    expect(find.text('No unpaid credit card transactions'), findsOneWidget);
+    expect(find.text('Pay Bill'), findsNothing);
+
+    // Paid item is now visible in Live expenses
+    await tester.tap(find.textContaining('Live ('));
+    await tester.pumpAndSettle();
+    expect(find.text('Bookstore'), findsOneWidget);
   });
 }

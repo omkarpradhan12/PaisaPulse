@@ -5,6 +5,11 @@ class AppTheme {
   @visibleForTesting
   static bool useGoogleFonts = true;
 
+  static ThemeData? _cachedDarkTheme;
+  static bool? _cachedDarkFonts;
+  static ThemeData? _cachedLightTheme;
+  static bool? _cachedLightFonts;
+
   static const Color bgColor = Color(0xFF0F121B);
   static const Color cardColor = Color(0xFF161925);
   static const Color primaryGreen = Color(0xFF00C458);
@@ -48,7 +53,11 @@ class AppTheme {
   }
 
   static ThemeData get darkTheme {
-    return ThemeData(
+    if (_cachedDarkTheme != null && _cachedDarkFonts == useGoogleFonts) {
+      return _cachedDarkTheme!;
+    }
+    _cachedDarkFonts = useGoogleFonts;
+    _cachedDarkTheme = ThemeData(
       brightness: Brightness.dark,
       fontFamily: useGoogleFonts ? null : 'Roboto',
       fontFamilyFallback: useGoogleFonts ? null : const ['Segoe UI Emoji'],
@@ -126,16 +135,21 @@ class AppTheme {
         ),
       ),
     );
+    return _cachedDarkTheme!;
   }
 
   static ThemeData get lightTheme {
+    if (_cachedLightTheme != null && _cachedLightFonts == useGoogleFonts) {
+      return _cachedLightTheme!;
+    }
+    _cachedLightFonts = useGoogleFonts;
     const Color lightBg = Color(0xFFF5F7FA);
     const Color lightCard = Colors.white;
     const Color lightTextMain = Color(0xFF1E293B);
     const Color lightTextMuted = Color(0xFF64748B);
     const Color lightNavBar = Colors.white;
 
-    return ThemeData(
+    _cachedLightTheme = ThemeData(
       brightness: Brightness.light,
       fontFamily: useGoogleFonts ? null : 'Roboto',
       fontFamilyFallback: useGoogleFonts ? null : const ['Segoe UI Emoji'],
@@ -213,5 +227,6 @@ class AppTheme {
         ),
       ),
     );
+    return _cachedLightTheme!;
   }
 }

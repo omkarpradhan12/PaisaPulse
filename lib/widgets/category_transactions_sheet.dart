@@ -93,7 +93,7 @@ class _CategoryTransactionsSheetState
         .where((e) => e.categoryId == catId)
         .toList();
     final cc = (await _dbHelper.readAllCreditCardExpenses())
-        .where((e) => e.categoryId == catId)
+        .where((e) => e.categoryId == catId && !e.isPaid)
         .toList();
     final trips = await _dbHelper.readAllTrips();
     final tripNames = <int, String>{
@@ -158,6 +158,32 @@ class _CategoryTransactionsSheetState
     await WidgetSyncService.sync();
     await _load();
     widget.onChanged?.call();
+  }
+
+  Future<void> _editCcExpense(CreditCardExpense item) async {
+    final ccCats = _allCategories.where((c) => c.isCreditCard).toList();
+    final pickerCats = ccCats.isNotEmpty ? ccCats : _allCategories;
+    await showDialog(
+      context: context,
+      builder: (ctx) => CreditCardExpenseEditorDialog(
+        expense: item,
+        categories: pickerCats,
+        onSaved: (updated, wasPaid) async {
+          final targetCat = pickerCats.firstWhere(
+            (c) => c.id == updated.categoryId,
+            orElse: () => widget.category,
+          );
+          await _dbHelper.saveCreditCardExpenseEdit(
+            updated: updated,
+            category: targetCat,
+            wasPaid: wasPaid,
+          );
+          await WidgetSyncService.sync();
+          await _load();
+          widget.onChanged?.call();
+        },
+      ),
+    );
   }
 
   Future<void> _deleteTripExpense(TripExpense item) async {
@@ -349,87 +375,103 @@ class _CategoryTransactionsSheetState
           final billLabel = monthParsed != null
               ? DateFormat('MMM yyyy').format(monthParsed)
               : item.billingMonthKey;
-          return Container(
+          return SwipeToEditTile(
+            dismissKey: ValueKey('sheet_cc_${item.id ?? index}'),
             margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.getBgColor(context),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.getBorderColor(context)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            onEdit: () => _editCcExpense(item),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.getBgColor(context),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.getBorderColor(context)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.note.isNotEmpty
+                              ? item.note
+                              : widget.category.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${DateFormat('dd MMM yyyy').format(item.date)} · Bill: $billLabel',
+                          style: TextStyle(
+                            color: AppTheme.getTextMuted(context),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        item.note.isNotEmpty
-                            ? item.note
-                            : widget.category.name,
+                        _formatCurrency(item.amount),
                         style: const TextStyle(
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.bold,
                           fontSize: 14,
+                          color: AppTheme.primaryBlue,
                         ),
                       ),
                       const SizedBox(height: 3),
-                      Text(
-                        '${DateFormat('dd MMM yyyy').format(item.date)} · Bill: $billLabel',
-                        style: TextStyle(
-                          color: AppTheme.getTextMuted(context),
-                          fontSize: 11,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (item.isPaid
+                                  ? AppTheme.primaryGreen
+                                  : AppTheme.primaryYellow)
+                              .withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          item.isPaid ? 'Bill Paid' : 'Pooled',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: item.isPaid
+                                ? AppTheme.primaryGreen
+                                : AppTheme.primaryYellow,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      _formatCurrency(item.amount),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        color: AppTheme.primaryBlue,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: (item.isPaid
-                                ? AppTheme.primaryGreen
-                                : AppTheme.primaryYellow)
-                            .withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        item.isPaid ? 'Bill Paid' : 'Pooled',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: item.isPaid
-                              ? AppTheme.primaryGreen
-                              : AppTheme.primaryYellow,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (!item.isPaid && item.id != null)
                   IconButton(
                     icon: const Icon(
-                      Icons.close,
+                      Icons.edit_outlined,
                       size: 18,
-                      color: AppTheme.primaryRed,
+                      color: AppTheme.primaryGreen,
                     ),
-                    onPressed: () => _deleteCcExpense(item.id!),
+                    tooltip: 'Edit CC transaction',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _editCcExpense(item),
                   ),
-              ],
+                  if (!item.isPaid && item.id != null)
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close,
+                        size: 18,
+                        color: AppTheme.primaryRed,
+                      ),
+                      tooltip: 'Delete CC transaction',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _deleteCcExpense(item.id!),
+                    ),
+                ],
+              ),
             ),
           );
         },
@@ -529,70 +571,75 @@ class _CategoryTransactionsSheetState
       itemCount: _mainExpenses.length,
       itemBuilder: (context, index) {
         final exp = _mainExpenses[index];
-        return Container(
+        return SwipeToEditTile(
+          dismissKey: ValueKey('sheet_main_${exp.id ?? index}'),
+          enabled: !_isReportMode,
           margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppTheme.getBgColor(context),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.getBorderColor(context)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      exp.note.isNotEmpty ? exp.note : widget.category.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
+          onEdit: () => _editMainExpense(exp),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppTheme.getBgColor(context),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.getBorderColor(context)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        exp.note.isNotEmpty ? exp.note : widget.category.name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      DateFormat('dd MMM yyyy').format(exp.date),
-                      style: TextStyle(
-                        color: AppTheme.getTextMuted(context),
-                        fontSize: 11,
+                      const SizedBox(height: 3),
+                      Text(
+                        DateFormat('dd MMM yyyy').format(exp.date),
+                        style: TextStyle(
+                          color: AppTheme.getTextMuted(context),
+                          fontSize: 11,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              Text(
-                _formatCurrency(exp.amount),
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                  color: AppTheme.primaryGreen,
-                ),
-              ),
-              if (!_isReportMode) ...[
-                IconButton(
-                  icon: const Icon(
-                    Icons.edit_outlined,
-                    size: 18,
+                Text(
+                  _formatCurrency(exp.amount),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
                     color: AppTheme.primaryGreen,
                   ),
-                  tooltip: 'Edit expense',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => _editMainExpense(exp),
                 ),
-                IconButton(
-                  icon: const Icon(
-                    Icons.close,
-                    size: 18,
-                    color: AppTheme.primaryRed,
+                if (!_isReportMode) ...[
+                  IconButton(
+                    icon: const Icon(
+                      Icons.edit_outlined,
+                      size: 18,
+                      color: AppTheme.primaryGreen,
+                    ),
+                    tooltip: 'Edit expense',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _editMainExpense(exp),
                   ),
-                  tooltip: 'Delete expense',
-                  visualDensity: VisualDensity.compact,
-                  onPressed:
-                      exp.id != null ? () => _deleteMainExpense(exp.id!) : null,
-                ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.close,
+                      size: 18,
+                      color: AppTheme.primaryRed,
+                    ),
+                    tooltip: 'Delete expense',
+                    visualDensity: VisualDensity.compact,
+                    onPressed:
+                        exp.id != null ? () => _deleteMainExpense(exp.id!) : null,
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         );
       },
