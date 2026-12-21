@@ -16,6 +16,7 @@ import '../models.dart';
 import '../services/receipt_storage_service.dart';
 import '../services/shortcut_service.dart';
 import '../theme.dart';
+import '../widgets/expense_editor_dialog.dart';
 import '../widgets/interactive_pie_chart.dart';
 
 enum _TripDetailTab { transactions, balances, breakdown }
@@ -1139,16 +1140,19 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               ? '$dateStr · ${_trip.selfName}'
               : '$dateStr · Paid by ${item.paidBy}';
 
-          return InkWell(
-            onTap: () => _addOrEditTripExpense(existing: item),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                color: AppTheme.getCardColor(context),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.getBorderColor(context)),
-              ),
+          return SwipeToEditTile(
+            dismissKey: ValueKey('trip_exp_${item.id ?? item.date.microsecondsSinceEpoch}'),
+            margin: const EdgeInsets.only(bottom: 10),
+            onEdit: () => _addOrEditTripExpense(existing: item),
+            child: InkWell(
+              onTap: () => _addOrEditTripExpense(existing: item),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.getCardColor(context),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
               child: IntrinsicHeight(
                 child: Row(
                   children: [
@@ -1353,6 +1357,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 ),
               ),
             ),
+          ),
           );
         }),
       ],

@@ -158,6 +158,61 @@ class _InteractivePieChartState extends State<InteractivePieChart>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          child: activeSlice == null
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.getBgColor(context),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: activeSlice.color.withValues(alpha: 0.7),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: activeSlice.color,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            '${activeSlice.label} · ${activeSlice.formattedAmount} (${activeSlice.percentageLabel})',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: () => setState(() => _touchedIndex = null),
+                          child: Icon(
+                            Icons.close,
+                            size: 14,
+                            color: AppTheme.getTextMuted(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
         SizedBox(
           height: widget.height,
           child: LayoutBuilder(
@@ -198,9 +253,15 @@ class _InteractivePieChartState extends State<InteractivePieChart>
                           final idx = entry.key;
                           final slice = entry.value;
                           final isTouched = idx == validTouchedIndex;
+                          final numericPct = double.tryParse(
+                                slice.percentageLabel.replaceAll('%', ''),
+                              ) ??
+                              0.0;
+                          final showSliceTitle = numericPct >= 5.0 || isTouched;
                           return PieChartSectionData(
                             color: slice.color,
                             value: slice.value,
+                            showTitle: showSliceTitle,
                             title: slice.percentageLabel,
                             radius: isTouched
                                 ? widget.sectionRadius + 7

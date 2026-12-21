@@ -496,13 +496,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ? 'Paid'
         : (isDue ? 'Due · $billLabel' : 'Pool · $billLabel');
 
-    return Container(
+    return SwipeToEditTile(
+      dismissKey: ValueKey('cc_exp_${expense.id ?? expense.date.microsecondsSinceEpoch}'),
+      enabled: !expense.isPaid,
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: AppTheme.getCardColor(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.getBorderColor(context)),
-      ),
+      onEdit: () => _showEditCcExpenseDialog(expense),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppTheme.getCardColor(context),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.getBorderColor(context)),
+        ),
       child: Row(
         children: [
           Container(
@@ -608,26 +612,42 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               ],
             ),
           ),
-          if (expense.id != null)
+          if (!expense.isPaid || expense.id != null)
             Padding(
               padding: const EdgeInsets.only(right: 12),
-              child: _buildActionBtn(Icons.close, AppTheme.primaryRed, () {
-                _deleteCcExpense(expense.id!);
-              }),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!expense.isPaid)
+                    _buildActionBtn(Icons.edit, AppTheme.primaryGreen, () {
+                      _showEditCcExpenseDialog(expense);
+                    }),
+                  if (!expense.isPaid && expense.id != null)
+                    const SizedBox(width: 8),
+                  if (expense.id != null)
+                    _buildActionBtn(Icons.close, AppTheme.primaryRed, () {
+                      _deleteCcExpense(expense.id!);
+                    }),
+                ],
+              ),
             ),
         ],
       ),
+    ),
     );
   }
 
   Widget _buildExpenseCard(ExpenseItem expense, ExpenseCategory category) {
-    return Container(
+    return SwipeToEditTile(
+      dismissKey: ValueKey('live_exp_${expense.id ?? expense.date.microsecondsSinceEpoch}'),
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: AppTheme.getCardColor(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.getBorderColor(context)),
-      ),
+      onEdit: () => _showEditExpenseDialog(expense),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppTheme.getCardColor(context),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.getBorderColor(context)),
+        ),
       child: Row(
         children: [
           // Colored edge indicator
@@ -698,11 +718,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
-  void _showEditExpenseDialog(ExpenseItem expense) {
-    showDialog(
+  Future<void> _showEditExpenseDialog(ExpenseItem expense) async {
+    await showDialog(
       context: context,
       builder: (context) => ExpenseEditorDialog(
         title: 'Edit Expense',
@@ -710,6 +731,46 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         categories: _categories,
         onSaved: (updated) async {
           await _dbHelper.updateExpense(updated);
+          await WidgetSyncService.sync();
+          if (mounted) _loadData();
+        },
+      ),
+    );
+  }
+
+  Future<void> _showEditCcExpenseDialog(CreditCardExpense expense) async {
+    final ccCats = _categories.where((c) => c.isCreditCard).toList();
+    final pickerCats = ccCats.isNotEmpty ? ccCats : _categories;
+    await showDialog(
+      context: context,
+      builder: (context) => ExpenseEditorDialog(
+        title: 'Edit CC Transaction',
+        expense: ExpenseItem(
+          id: expense.id,
+          categoryId: expense.categoryId,
+          amount: expense.amount,
+          date: expense.date,
+          note: expense.note,
+        ),
+        categories: pickerCats,
+        onSaved: (updated) async {
+          final targetCat = pickerCats.firstWhere(
+            (c) => c.id == updated.categoryId,
+            orElse: () => pickerCats.first,
+          );
+          final nextMonthKey = ExpenseCategory.billingMonthKeyFor(
+            updated.date,
+            billingDay: targetCat.billingDay,
+          );
+          await _dbHelper.updateCreditCardExpense(
+            expense.copyWith(
+              categoryId: updated.categoryId,
+              amount: updated.amount,
+              date: updated.date,
+              note: updated.note,
+              billingMonthKey: nextMonthKey,
+            ),
+          );
           await WidgetSyncService.sync();
           if (mounted) _loadData();
         },

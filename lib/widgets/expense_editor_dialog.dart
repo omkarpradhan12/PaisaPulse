@@ -213,3 +213,75 @@ class _ExpenseEditorDialogState extends State<ExpenseEditorDialog> {
     );
   }
 }
+
+/// Wraps a transaction card so swiping left opens its editor without dismissing
+/// the card from the list.
+class SwipeToEditTile extends StatelessWidget {
+  final Key dismissKey;
+  final bool enabled;
+  final Future<void> Function()? onEdit;
+  final EdgeInsetsGeometry margin;
+  final double borderRadius;
+  final Widget child;
+
+  const SwipeToEditTile({
+    super.key,
+    required this.dismissKey,
+    required this.onEdit,
+    required this.child,
+    this.enabled = true,
+    this.margin = EdgeInsets.zero,
+    this.borderRadius = 12,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled || onEdit == null) {
+      return Padding(padding: margin, child: child);
+    }
+
+    return Padding(
+      padding: margin,
+      child: Dismissible(
+        key: dismissKey,
+        direction: DismissDirection.endToStart,
+        dismissThresholds: const {DismissDirection.endToStart: 0.25},
+        confirmDismiss: (_) async {
+          await onEdit!();
+          return false;
+        },
+        background: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: BoxDecoration(
+            color: AppTheme.primaryGreen.withValues(alpha: 0.16),
+            borderRadius: BorderRadius.circular(borderRadius),
+            border: Border.all(
+              color: AppTheme.primaryGreen.withValues(alpha: 0.55),
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.edit_outlined,
+                color: AppTheme.primaryGreen,
+                size: 18,
+              ),
+              SizedBox(width: 6),
+              Text(
+                'Edit',
+                style: TextStyle(
+                  color: AppTheme.primaryGreen,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+        ),
+        child: child,
+      ),
+    );
+  }
+}

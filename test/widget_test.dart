@@ -2143,4 +2143,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('UPI ID for Kiran'), findsNothing);
   });
+
+  testWidgets(
+      'CC swipe-left edit, Pie slice tooltip & thin slice hiding, and 12-category vertical Bar chart labels',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    // 1. Seed 12 categories (with 1 CC category) to test vertical bar labels & thin pie slice
+    final ccCat = await fakeDb.createCategory(
+      ExpenseCategory(
+        name: 'Amex Rewards',
+        colorValue: 0xFF0284C7,
+        iconCodePoint: Icons.credit_card.codePoint,
+        isCreditCard: true,
+        billingDay: 1,
+      ),
+    );
+    await fakeDb.createExpense(
+      ExpenseItem(categoryId: 1, amount: 5000, date: now, note: 'Groceries'),
+    );
+    await fakeDb.createExpense(
+      ExpenseItem(categoryId: 2, amount: 80, date: now, note: 'Bus'),
+    );
+    for (var i = 0; i < 10; i++) {
+      final extra = await fakeDb.createCategory(
+        ExpenseCategory(
+          name: 'CategoryItem${i + 1}',
+          colorValue: 0xFF10B981,
+          iconCodePoint: Icons.category.codePoint,
+        ),
+      );
+      await fakeDb.createExpense(
+        ExpenseItem(
+          categoryId: extra.id!,
+          amount: (i + 1) * 100.0,
+          date: now,
+          note: 'Item $i',
+        ),
+      );
+    }
+    await fakeDb.createCreditCardExpense(
+      CreditCardExpense(
+        categoryId: ccCat.id!,
+        amount: 950,
+        date: now,
+        billingMonthKey: ExpenseCategory.billingMonthKeyFor(
+          now,
+          billingDay: ccCat.billingDay,
+        ),
+        note: 'Bookstore',
+      ),
+    );
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    // Pie chart hides tiny <5% inside-slice percentage (80 / 10580 = 0.8%) until tapped,
+    // and shows floating tooltip pill when tapping a slice
+    expect(find.text('0.8%'), findsNothing);
+    await tester.ensureVisible(find.byType(InteractivePieChart));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(InteractivePieChart));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('· ₹ '), findsWidgets);
+
+    // Bar chart switches to vertical RotatedBox labels when > 5 categories
+    await tester.ensureVisible(find.text('Bar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BarChart), findsOneWidget);
+    expect(find.byType(RotatedBox), findsWidgets);
+
+    // Swipe left on a CC transaction in Expenses -> CC Pool opens Edit CC Transaction
+    await tester.tap(find.text('Expenses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('CC Pool ·'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bookstore'), findsOneWidget);
+    await tester.drag(find.text('Bookstore'), const Offset(-320, 0));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Edit CC Transaction'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '1250');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(fakeDb.creditCardExpenses.single.amount, 1250);
+    expect(find.text('₹ 1,250'), findsWidgets);
+  });
 }

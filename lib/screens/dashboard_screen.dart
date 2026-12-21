@@ -2221,127 +2221,32 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
   Future<void> _openPayCreditCardBillDialog(CreditCardBillSummary bill) async {
     final monthLabel = _formatBillingMonthLabel(bill.billingMonthKey);
-    final amountController = TextEditingController(
-      text: bill.totalAmount.toStringAsFixed(
-        bill.totalAmount.truncateToDouble() == bill.totalAmount ? 0 : 2,
-      ),
-    );
-    final noteController = TextEditingController(
-      text: '${bill.category.name} Bill ($monthLabel)',
-    );
-    var paidDate = DateTime.now();
-
-    final confirmed = await showDialog<bool>(
+    await showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: AppTheme.getCardColor(ctx),
-          title: Text('Pay ${bill.category.name} Bill'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '$monthLabel • Aggregating ${bill.items.length} swipe${bill.items.length == 1 ? '' : 's'} into live expenses.',
-                  style: TextStyle(
-                    color: AppTheme.getTextMuted(ctx),
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: amountController,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Bill Amount (₹)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: noteController,
-                  decoration: const InputDecoration(
-                    labelText: 'Expense Note',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                InkWell(
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: ctx,
-                      initialDate: paidDate,
-                      firstDate: DateTime(2020),
-                      lastDate: DateTime.now().add(const Duration(days: 30)),
-                    );
-                    if (picked != null) {
-                      setDialogState(() => paidDate = picked);
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getBgColor(ctx),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppTheme.getBorderColor(ctx)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.calendar_today, size: 16, color: AppTheme.getTextMuted(ctx)),
-                        const SizedBox(width: 8),
-                        Text('Paid on ${DateFormat('dd MMM yyyy').format(paidDate)}'),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(
-                'Cancel',
-                style: TextStyle(color: AppTheme.getTextMuted(ctx)),
+      builder: (ctx) => _PayCreditCardBillDialog(
+        bill: bill,
+        monthLabel: monthLabel,
+        onConfirm: (finalAmount, paidDate, note) async {
+          await _dbHelper.payCreditCardBill(
+            category: bill.category,
+            billingMonthKey: bill.billingMonthKey,
+            amount: finalAmount,
+            paidDate: paidDate,
+            note: note,
+          );
+          if (!mounted) return;
+          await _loadData();
+          widget.onDataRestored?.call();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Marked ${bill.category.name} paid (${_formatCurrency(finalAmount)})',
               ),
+              backgroundColor: AppTheme.primaryGreen,
             ),
-            ElevatedButton(
-              onPressed: () {
-                final amount = double.tryParse(amountController.text.trim());
-                if (amount == null || amount <= 0) return;
-                Navigator.pop(ctx, true);
-              },
-              child: const Text('Confirm Paid'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    if (confirmed != true) return;
-    final finalAmount = double.tryParse(amountController.text.trim()) ?? bill.totalAmount;
-    final note = noteController.text.trim().isEmpty
-        ? '${bill.category.name} Bill ($monthLabel)'
-        : noteController.text.trim();
-
-    await _dbHelper.payCreditCardBill(
-      category: bill.category,
-      billingMonthKey: bill.billingMonthKey,
-      amount: finalAmount,
-      paidDate: paidDate,
-      note: note,
-    );
-    if (!mounted) return;
-    await _loadData();
-    widget.onDataRestored?.call();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Marked ${bill.category.name} paid (${_formatCurrency(finalAmount)})',
-        ),
-        backgroundColor: AppTheme.primaryGreen,
+          );
+        },
       ),
     );
   }
@@ -2399,10 +2304,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         ? 100.0
         : entries.map((e) => e.value).reduce((a, b) => a > b ? a : b);
     final maxY = maxAmount <= 0 ? 100.0 : maxAmount * 1.2;
-    final rodWidth = entries.length > 6 ? 14.0 : 22.0;
+    final useVerticalLabels = entries.length > 5;
+    final rodWidth = entries.length > 8 ? 10.0 : (entries.length > 5 ? 14.0 : 22.0);
 
     return Container(
-      height: 220,
+      height: useVerticalLabels ? 270 : 220,
       padding: const EdgeInsets.fromLTRB(8, 16, 12, 8),
       decoration: BoxDecoration(
         color: AppTheme.getCardColor(context),
@@ -2467,24 +2373,37 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             bottomTitles: AxisTitles(
               sideTitles: SideTitles(
                 showTitles: true,
-                reservedSize: 28,
+                reservedSize: useVerticalLabels ? 68 : 28,
                 getTitlesWidget: (value, meta) {
                   final idx = value.toInt();
                   if (idx < 0 || idx >= entries.length) {
                     return const SizedBox.shrink();
                   }
                   final name = _resolveCategory(entries[idx].key).name;
-                  final shortName = name.length > 7 ? '${name.substring(0, 6)}…' : name;
+                  final maxChars = useVerticalLabels ? 10 : 7;
+                  final shortName = name.length > maxChars
+                      ? '${name.substring(0, maxChars - 1)}…'
+                      : name;
+                  final labelWidget = Text(
+                    shortName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign:
+                        useVerticalLabels ? TextAlign.right : TextAlign.center,
+                    style: TextStyle(
+                      color: AppTheme.getTextMuted(context),
+                      fontSize: 10,
+                    ),
+                  );
                   return SideTitleWidget(
                     meta: meta,
                     space: 6,
-                    child: Text(
-                      shortName,
-                      style: TextStyle(
-                        color: AppTheme.getTextMuted(context),
-                        fontSize: 10,
-                      ),
-                    ),
+                    child: useVerticalLabels
+                        ? RotatedBox(
+                            quarterTurns: 3,
+                            child: SizedBox(width: 58, child: labelWidget),
+                          )
+                        : labelWidget,
                   );
                 },
               ),
@@ -3011,18 +2930,45 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     }).toList();
   }
 
+  Future<void> _editLiveExpense(ExpenseItem expense) async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => ExpenseEditorDialog(
+        title: 'Edit Expense',
+        expense: expense,
+        categories: _categories,
+        onSaved: (updated) async {
+          await _dbHelper.updateExpense(updated);
+          await WidgetSyncService.sync();
+          if (!mounted) return;
+          await _loadData();
+          widget.onDataRestored?.call();
+        },
+      ),
+    );
+  }
+
   Widget _buildTransactionItem(
     ExpenseItem expense,
     ExpenseCategory category, {
     int? reportIndex,
   }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: AppTheme.getCardColor(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppTheme.getBorderColor(context)),
+    return SwipeToEditTile(
+      dismissKey: ValueKey(
+        reportIndex != null
+            ? 'dash_report_${reportIndex}_${expense.date.microsecondsSinceEpoch}'
+            : 'dash_live_${expense.id ?? expense.date.microsecondsSinceEpoch}',
       ),
+      margin: const EdgeInsets.only(bottom: 12),
+      onEdit: reportIndex != null
+          ? () => _editReportRecord(reportIndex, expense)
+          : () => _editLiveExpense(expense),
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppTheme.getCardColor(context),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.getBorderColor(context)),
+        ),
       child: Row(
         children: [
           // Color indicator
@@ -3093,6 +3039,160 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           ],
         ],
       ),
+    ),
+    );
+  }
+}
+
+class _PayCreditCardBillDialog extends StatefulWidget {
+  final CreditCardBillSummary bill;
+  final String monthLabel;
+  final Future<void> Function(double amount, DateTime paidDate, String note)
+      onConfirm;
+
+  const _PayCreditCardBillDialog({
+    required this.bill,
+    required this.monthLabel,
+    required this.onConfirm,
+  });
+
+  @override
+  State<_PayCreditCardBillDialog> createState() =>
+      _PayCreditCardBillDialogState();
+}
+
+class _PayCreditCardBillDialogState extends State<_PayCreditCardBillDialog> {
+  late final TextEditingController _amountController;
+  late final TextEditingController _noteController;
+  late DateTime _paidDate;
+  String? _amountError;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final total = widget.bill.totalAmount;
+    _amountController = TextEditingController(
+      text: total.toStringAsFixed(total.truncateToDouble() == total ? 0 : 2),
+    );
+    _noteController = TextEditingController(
+      text: '${widget.bill.category.name} Bill (${widget.monthLabel})',
+    );
+    _paidDate = DateTime.now();
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+    final amount = double.tryParse(_amountController.text.trim());
+    if (amount == null || amount <= 0) {
+      setState(() => _amountError = 'Enter a valid positive amount');
+      return;
+    }
+    setState(() {
+      _amountError = null;
+      _isSaving = true;
+    });
+    final note = _noteController.text.trim().isEmpty
+        ? '${widget.bill.category.name} Bill (${widget.monthLabel})'
+        : _noteController.text.trim();
+    Navigator.pop(context);
+    await widget.onConfirm(amount, _paidDate, note);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: Text('Pay ${widget.bill.category.name} Bill'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${widget.monthLabel} • Aggregating ${widget.bill.items.length} swipe${widget.bill.items.length == 1 ? '' : 's'} into live expenses.',
+              style: TextStyle(
+                color: AppTheme.getTextMuted(context),
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _amountController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Bill Amount (₹)',
+                border: const OutlineInputBorder(),
+                errorText: _amountError,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _noteController,
+              decoration: const InputDecoration(
+                labelText: 'Expense Note',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            InkWell(
+              onTap: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: _paidDate,
+                  firstDate: DateTime(2020),
+                  lastDate: DateTime.now().add(const Duration(days: 30)),
+                );
+                if (picked != null) {
+                  setState(() => _paidDate = picked);
+                }
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppTheme.getBgColor(context),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.getBorderColor(context)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today,
+                      size: 16,
+                      color: AppTheme.getTextMuted(context),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Paid on ${DateFormat('dd MMM yyyy').format(_paidDate)}',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _submit,
+          child: const Text('Confirm Paid'),
+        ),
+      ],
     );
   }
 }
