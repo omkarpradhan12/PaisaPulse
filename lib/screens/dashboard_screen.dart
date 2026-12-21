@@ -43,11 +43,13 @@ class DashboardScreen extends StatefulWidget {
   static bool suppressAutoIncomeDialogInTests = false;
 
   final VoidCallback? onViewAllPressed;
+  final VoidCallback? onViewCcPressed;
   final VoidCallback? onDataRestored;
 
   const DashboardScreen({
     super.key,
     this.onViewAllPressed,
+    this.onViewCcPressed,
     this.onDataRestored,
   });
 
@@ -1170,23 +1172,161 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         ),
         title: const Text('Dashboard'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.backup_outlined),
-            tooltip: 'Backup & Restore',
-            onPressed: _showBackupRestoreSheet,
-          ),
-          IconButton(
-            icon: const Icon(Icons.file_download),
-            tooltip: 'Export',
-            onPressed: _showExportDateRangeDialog,
-          ),
-          IconButton(
-            icon: Icon(themeNotifier.value == ThemeMode.dark ? Icons.light_mode : Icons.dark_mode),
-            onPressed: () {
-              setState(() {
-                themeNotifier.value = themeNotifier.value == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
-              });
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Settings & Tools',
+            color: AppTheme.getCardColor(context),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: AppTheme.getBorderColor(context)),
+            ),
+            onSelected: (value) {
+              switch (value) {
+                case 'export':
+                  _showExportDateRangeDialog();
+                case 'backup':
+                  _showBackupRestoreSheet();
+                case 'name':
+                  _showNameEditDialog();
+              }
             },
+            itemBuilder: (menuContext) => [
+              PopupMenuItem<String>(
+                enabled: false,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: ValueListenableBuilder<ThemeMode>(
+                  valueListenable: themeNotifier,
+                  builder: (ctx, mode, _) {
+                    final isDark = mode == ThemeMode.dark;
+                    return InkWell(
+                      onTap: () {
+                        themeNotifier.value =
+                            isDark ? ThemeMode.light : ThemeMode.dark;
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    isDark
+                                        ? Icons.dark_mode_outlined
+                                        : Icons.light_mode_outlined,
+                                    size: 18,
+                                    color: AppTheme.getTextMain(ctx),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      isDark ? 'Dark Mode' : 'Light Mode',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: AppTheme.getTextMain(ctx),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeInOut,
+                              width: 48,
+                              height: 26,
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(16),
+                                color: isDark
+                                    ? AppTheme.primaryGreen
+                                    : const Color(0xFFCBD5E1),
+                              ),
+                              child: AnimatedAlign(
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeInOut,
+                                alignment: isDark
+                                    ? Alignment.centerRight
+                                    : Alignment.centerLeft,
+                                child: Container(
+                                  width: 20,
+                                  height: 20,
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Colors.white,
+                                  ),
+                                  child: Icon(
+                                    isDark
+                                        ? Icons.nightlight_round
+                                        : Icons.wb_sunny_rounded,
+                                    size: 13,
+                                    color: isDark
+                                        ? AppTheme.primaryGreen
+                                        : AppTheme.primaryYellow,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const PopupMenuDivider(),
+              const PopupMenuItem<String>(
+                value: 'export',
+                child: Row(
+                  children: [
+                    Icon(Icons.file_download_outlined, size: 18),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Export Excel',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const PopupMenuItem<String>(
+                value: 'backup',
+                child: Row(
+                  children: [
+                    Icon(Icons.backup_outlined, size: 18),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Backup & Restore',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const PopupMenuItem<String>(
+                value: 'name',
+                child: Row(
+                  children: [
+                    Icon(Icons.person_outline, size: 18),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Edit Name',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1823,11 +1963,74 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
   Widget _buildCreditCardBillsSection() {
     if (_isViewingReport) return const SizedBox.shrink();
+    final hasCcFeature =
+        _categories.any((c) => c.isCreditCard) || _creditCardExpenses.isNotEmpty;
+    if (!hasCcFeature) return const SizedBox.shrink();
+
     final summaries = CreditCardBillSummary.buildUnpaidSummaries(
       _categories,
       _creditCardExpenses,
     );
-    if (summaries.isEmpty) return const SizedBox.shrink();
+    final totalUnpaidCc = summaries.fold<double>(
+      0,
+      (sum, s) => sum + s.totalAmount,
+    );
+
+    if (summaries.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: InkWell(
+          onTap: widget.onViewCcPressed,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppTheme.getCardColor(context),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.getBorderColor(context)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.credit_card_outlined,
+                  size: 16,
+                  color: AppTheme.primaryBlue,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'CC Pool Used: ${_formatCurrency(0)} unpaid',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (widget.onViewCcPressed != null)
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'View CC',
+                        style: TextStyle(
+                          color: AppTheme.primaryBlue,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 15,
+                        color: AppTheme.primaryBlue,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     final dueBills = summaries.where((s) => s.isDueNow).toList();
     final upcomingBills = summaries.where((s) => !s.isDueNow).toList();
@@ -1937,13 +2140,32 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                         color: AppTheme.primaryBlue,
                       ),
                       const SizedBox(width: 6),
-                      const Text(
-                        'Next-Month Credit Card Pool',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                      Expanded(
+                        child: Text(
+                          'Next-Month Credit Card Pool · ${_formatCurrency(totalUnpaidCc)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      if (widget.onViewCcPressed != null)
+                        InkWell(
+                          onTap: widget.onViewCcPressed,
+                          borderRadius: BorderRadius.circular(8),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text(
+                              'CC Tab >',
+                              style: TextStyle(
+                                color: AppTheme.primaryBlue,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 6),

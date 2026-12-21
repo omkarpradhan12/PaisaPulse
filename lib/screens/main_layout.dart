@@ -41,20 +41,31 @@ class _MainLayoutState extends State<MainLayout> {
     _setupPinnedShortcuts();
   }
 
-  Widget _buildScreenForIndex(int index) {
+  Widget _buildScreenForIndex(int index, {bool showCcTab = false}) {
     return switch (index) {
       0 => DashboardScreen(
           key: UniqueKey(),
           onViewAllPressed: () => _onItemTapped(1),
+          onViewCcPressed: () => _openExpensesTab(showCc: true),
           onDataRestored: _refreshAllScreens,
         ),
-      1 => ExpensesScreen(key: UniqueKey()),
+      1 => ExpensesScreen(
+          key: UniqueKey(),
+          initialShowCreditCard: showCcTab,
+        ),
       2 => TripsScreen(
           key: UniqueKey(),
           onMainExpensesChanged: _refreshAllScreens,
         ),
       _ => CategoriesScreen(key: UniqueKey()),
     };
+  }
+
+  void _openExpensesTab({bool showCc = false}) {
+    setState(() {
+      _currentIndex = 1;
+      _screens[1] = _buildScreenForIndex(1, showCcTab: showCc);
+    });
   }
 
   void _refreshAllScreens() {
@@ -352,6 +363,7 @@ class _AddExpenseSheetState extends State<_AddExpenseSheet> {
   int? _selectedCategoryId;
   DateTime _selectedDate = DateTime.now();
   List<ExpenseCategory> _categories = [];
+  bool _poolToNextCcBill = true;
 
   @override
   void initState() {
@@ -393,7 +405,7 @@ class _AddExpenseSheetState extends State<_AddExpenseSheet> {
     final selectedCat = _categories
         .where((c) => c.id == _selectedCategoryId)
         .firstOrNull;
-    if (selectedCat != null && selectedCat.isCreditCard) {
+    if (selectedCat != null && selectedCat.isCreditCard && _poolToNextCcBill) {
       final billingMonthKey = ExpenseCategory.billingMonthKeyFor(
         _selectedDate,
         billingDay: selectedCat.billingDay,
@@ -513,34 +525,116 @@ class _AddExpenseSheetState extends State<_AddExpenseSheet> {
                 return Container(
                   width: double.infinity,
                   margin: const EdgeInsets.only(top: 14),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: AppTheme.primaryBlue.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
+                    color: (_poolToNextCcBill
+                            ? AppTheme.primaryBlue
+                            : AppTheme.primaryGreen)
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: AppTheme.primaryBlue.withValues(alpha: 0.45),
+                      color: (_poolToNextCcBill
+                              ? AppTheme.primaryBlue
+                              : AppTheme.primaryGreen)
+                          .withValues(alpha: 0.45),
                     ),
                   ),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
-                        Icons.credit_card,
-                        size: 16,
-                        color: AppTheme.primaryBlue,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Pools into $billLabel CC bill (excluded from current month spend)',
-                          style: const TextStyle(
-                            color: AppTheme.primaryBlue,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              onTap: () =>
+                                  setState(() => _poolToNextCcBill = true),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 7,
+                                  horizontal: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _poolToNextCcBill
+                                      ? AppTheme.primaryBlue
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  'Ongoing Bill Pool',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: _poolToNextCcBill
+                                        ? Colors.white
+                                        : AppTheme.getTextMuted(context),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () =>
+                                  setState(() => _poolToNextCcBill = false),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 7,
+                                  horizontal: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: !_poolToNextCcBill
+                                      ? AppTheme.primaryGreen
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  'Paid Bill (Count Now)',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: !_poolToNextCcBill
+                                        ? Colors.white
+                                        : AppTheme.getTextMuted(context),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(
+                            _poolToNextCcBill
+                                ? Icons.credit_card
+                                : Icons.check_circle_outline,
+                            size: 15,
+                            color: _poolToNextCcBill
+                                ? AppTheme.primaryBlue
+                                : AppTheme.primaryGreen,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _poolToNextCcBill
+                                  ? 'Pools into $billLabel CC bill (excluded from current month spend)'
+                                  : 'Counts directly into live expenses now (already-paid bill)',
+                              style: TextStyle(
+                                color: _poolToNextCcBill
+                                    ? AppTheme.primaryBlue
+                                    : AppTheme.primaryGreen,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

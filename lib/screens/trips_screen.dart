@@ -1871,62 +1871,16 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     String memberName,
     String initialUpi,
   ) async {
-    final controller = TextEditingController(text: initialUpi);
-    String? error;
     final result = await showDialog<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: AppTheme.getCardColor(ctx),
-          title: Text('UPI ID for $memberName'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Add $memberName\'s UPI ID so PaisaPulse can generate a scannable payment QR.',
-                style: TextStyle(
-                  color: AppTheme.getTextMuted(ctx),
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                autofocus: true,
-                keyboardType: TextInputType.emailAddress,
-                decoration: InputDecoration(
-                  labelText: 'UPI ID',
-                  hintText: 'e.g. rahul@okaxis',
-                  errorText: error,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                'Cancel',
-                style: TextStyle(color: AppTheme.getTextMuted(ctx)),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final val = controller.text.trim();
-                if (!val.contains('@') || val.length < 4) {
-                  setDialogState(() => error = 'Enter a valid UPI ID (e.g. name@bank)');
-                  return;
-                }
-                Navigator.pop(ctx, val);
-              },
-              child: const Text('Save & Show QR'),
-            ),
-          ],
-        ),
+      builder: (ctx) => _UpiIdPromptDialog(
+        title: 'UPI ID for $memberName',
+        subtitle:
+            'Add $memberName\'s UPI ID so PaisaPulse can generate a scannable payment QR.',
+        initialUpi: initialUpi,
+        confirmLabel: 'Save & Show QR',
       ),
     );
-    controller.dispose();
     if (result == null || result.isEmpty) return null;
     final updatedMap = Map<String, String>.from(_trip.participantUpiIds)
       ..[memberName] = result;
@@ -2328,138 +2282,20 @@ class _TripFormDialogState extends State<TripFormDialog> {
 
   Future<void> _renameMemberAt(int index) async {
     final oldName = _participants[index];
-    final controller = TextEditingController(text: oldName);
-    final upiController = TextEditingController(
-      text: _participantUpiIds[oldName] ?? '',
-    );
-    var shareCount = _participantShares[oldName] ?? 1;
-    String? renameError;
+    final otherNamesLower = {
+      for (var i = 0; i < _participants.length; i++)
+        if (i != index) _participants[i].trim().toLowerCase(),
+    };
     final result = await showDialog<({String name, int shares, String upiId})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: AppTheme.getCardColor(ctx),
-          title: Text(index == 0 ? 'Edit Yourself' : 'Edit Member'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: controller,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: 'Member Name',
-                  errorText: renameError,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: upiController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: 'UPI ID (Optional)',
-                  hintText: 'e.g. name@okaxis',
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Covers people',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        'Share weight in group split',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppTheme.getTextMuted(ctx),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: AppTheme.getBgColor(ctx),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppTheme.getBorderColor(ctx)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.remove, size: 16),
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.all(4),
-                          constraints: const BoxConstraints(),
-                          onPressed: shareCount > 1
-                              ? () => setDialogState(() => shareCount--)
-                              : null,
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: Text(
-                            '${shareCount}x',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.add, size: 16),
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.all(4),
-                          constraints: const BoxConstraints(),
-                          onPressed: shareCount < 20
-                              ? () => setDialogState(() => shareCount++)
-                              : null,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                'Cancel',
-                style: TextStyle(color: AppTheme.getTextMuted(ctx)),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final val = controller.text.trim();
-                if (val.isEmpty) {
-                  setDialogState(() => renameError = 'Enter a name');
-                  return;
-                }
-                final duplicate = _participants.asMap().entries.any(
-                  (e) =>
-                      e.key != index &&
-                      e.value.trim().toLowerCase() == val.toLowerCase(),
-                );
-                if (duplicate) {
-                  setDialogState(() => renameError = 'Name already exists');
-                  return;
-                }
-                Navigator.pop(
-                  ctx,
-                  (name: val, shares: shareCount, upiId: upiController.text.trim()),
-                );
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
+      builder: (ctx) => _TripMemberEditDialog(
+        isSelf: index == 0,
+        initialName: oldName,
+        initialUpiId: _participantUpiIds[oldName] ?? '',
+        initialShares: _participantShares[oldName] ?? 1,
+        otherNamesLower: otherNamesLower,
       ),
     );
-    controller.dispose();
-    upiController.dispose();
     if (result != null && mounted) {
       setState(() {
         _participants[index] = result.name;
@@ -2648,6 +2484,7 @@ class _TripMembersDialog extends StatefulWidget {
 class _TripMembersDialogState extends State<_TripMembersDialog> {
   late final List<TextEditingController> _controllers;
   late final List<TextEditingController> _upiControllers;
+  final List<TextEditingController> _retiredControllers = [];
   late final List<int> _shares;
   String? _error;
   bool _isSaving = false;
@@ -2672,6 +2509,9 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
       c.dispose();
     }
     for (final c in _upiControllers) {
+      c.dispose();
+    }
+    for (final c in _retiredControllers) {
       c.dispose();
     }
     super.dispose();
@@ -2699,8 +2539,7 @@ class _TripMembersDialogState extends State<_TripMembersDialog> {
       final removed = _controllers.removeAt(index);
       final removedUpi = _upiControllers.removeAt(index);
       _shares.removeAt(index);
-      removed.dispose();
-      removedUpi.dispose();
+      _retiredControllers.addAll([removed, removedUpi]);
     });
   }
 
@@ -3551,37 +3390,14 @@ class _TripPaymentQrDialogState extends State<_TripPaymentQrDialog> {
   }
 
   Future<void> _editUpi() async {
-    final controller = TextEditingController(text: _upiId);
     final updated = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.getCardColor(ctx),
-        title: Text('Edit ${widget.transfer.to}\'s UPI ID'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.emailAddress,
-          decoration: const InputDecoration(
-            labelText: 'UPI ID',
-            hintText: 'name@bank',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              'Cancel',
-              style: TextStyle(color: AppTheme.getTextMuted(ctx)),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
+      builder: (ctx) => _UpiIdPromptDialog(
+        title: 'Edit ${widget.transfer.to}\'s UPI ID',
+        initialUpi: _upiId,
+        confirmLabel: 'Save',
       ),
     );
-    controller.dispose();
     if (updated == null || updated.isEmpty) return;
     await widget.onEditUpiId(updated);
     if (!mounted) return;
@@ -3867,6 +3683,260 @@ class _PostTripShareDialogState extends State<_PostTripShareDialog> {
                   if (context.mounted) Navigator.pop(context);
                 },
           child: const Text('Post Expense'),
+        ),
+      ],
+    );
+  }
+}
+
+class _UpiIdPromptDialog extends StatefulWidget {
+  final String title;
+  final String? subtitle;
+  final String initialUpi;
+  final String confirmLabel;
+
+  const _UpiIdPromptDialog({
+    required this.title,
+    required this.initialUpi,
+    required this.confirmLabel,
+    this.subtitle,
+  });
+
+  @override
+  State<_UpiIdPromptDialog> createState() => _UpiIdPromptDialogState();
+}
+
+class _UpiIdPromptDialogState extends State<_UpiIdPromptDialog> {
+  late final TextEditingController _controller;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialUpi);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final val = _controller.text.trim();
+    if (!val.contains('@') || val.length < 4) {
+      setState(() => _error = 'Enter a valid UPI ID (e.g. name@bank)');
+      return;
+    }
+    Navigator.pop(context, val);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.subtitle != null) ...[
+            Text(
+              widget.subtitle!,
+              style: TextStyle(
+                color: AppTheme.getTextMuted(context),
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            keyboardType: TextInputType.emailAddress,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'UPI ID',
+              hintText: 'e.g. rahul@okaxis',
+              errorText: _error,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _submit,
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class _TripMemberEditDialog extends StatefulWidget {
+  final bool isSelf;
+  final String initialName;
+  final String initialUpiId;
+  final int initialShares;
+  final Set<String> otherNamesLower;
+
+  const _TripMemberEditDialog({
+    required this.isSelf,
+    required this.initialName,
+    required this.initialUpiId,
+    required this.initialShares,
+    required this.otherNamesLower,
+  });
+
+  @override
+  State<_TripMemberEditDialog> createState() => _TripMemberEditDialogState();
+}
+
+class _TripMemberEditDialogState extends State<_TripMemberEditDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _upiController;
+  late int _shareCount;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+    _upiController = TextEditingController(text: widget.initialUpiId);
+    _shareCount = widget.initialShares;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _upiController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final val = _nameController.text.trim();
+    if (val.isEmpty) {
+      setState(() => _error = 'Enter a name');
+      return;
+    }
+    if (widget.otherNamesLower.contains(val.toLowerCase())) {
+      setState(() => _error = 'Name already exists');
+      return;
+    }
+    Navigator.pop(
+      context,
+      (name: val, shares: _shareCount, upiId: _upiController.text.trim()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.getCardColor(context),
+      title: Text(widget.isSelf ? 'Edit Yourself' : 'Edit Member'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _nameController,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Member Name',
+                errorText: _error,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _upiController,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'UPI ID (Optional)',
+                hintText: 'e.g. name@okaxis',
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Covers people',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      'Share weight in group split',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppTheme.getTextMuted(context),
+                      ),
+                    ),
+                  ],
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.getBgColor(context),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppTheme.getBorderColor(context)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.remove, size: 16),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.all(4),
+                        constraints: const BoxConstraints(),
+                        onPressed: _shareCount > 1
+                            ? () => setState(() => _shareCount--)
+                            : null,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(
+                          '${_shareCount}x',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.add, size: 16),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.all(4),
+                        constraints: const BoxConstraints(),
+                        onPressed: _shareCount < 20
+                            ? () => setState(() => _shareCount++)
+                            : null,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: AppTheme.getTextMuted(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _submit,
+          child: const Text('Save'),
         ),
       ],
     );
