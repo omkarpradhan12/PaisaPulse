@@ -28,7 +28,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 6,
+      version: 7,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -69,6 +69,7 @@ CREATE TABLE expenses (
 
     await _createReportTables(db);
     await _createTripTables(db);
+    await _createTripSettlementsTable(db);
     await _createIncomeTable(db);
     await _createCreditCardTable(db);
 
@@ -107,6 +108,24 @@ CREATE TABLE expenses (
     if (oldVersion < 6) {
       await _upgradeToV6(db);
     }
+    if (oldVersion < 7) {
+      await _createTripSettlementsTable(db);
+    }
+  }
+
+  Future<void> _createTripSettlementsTable(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS trip_settlements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tripId INTEGER NOT NULL,
+  fromMember TEXT NOT NULL,
+  toMember TEXT NOT NULL,
+  amount REAL NOT NULL,
+  date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY (tripId) REFERENCES trips (id) ON DELETE CASCADE
+)
+''');
   }
 
   Future<void> _upgradeToV6(Database db) async {
@@ -624,8 +643,66 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
             );
           }
         }
+
+        final settlementRows = await txn.query(
+          'trip_settlements',
+          where: 'tripId = ?',
+          whereArgs: [updatedTrip.id],
+        );
+        for (final row in settlementRows) {
+          final curFrom = (row['fromMember'] as String?)?.trim() ?? '';
+          final curTo = (row['toMember'] as String?)?.trim() ?? '';
+          final nextFrom = renames[curFrom] ?? curFrom;
+          final nextTo = renames[curTo] ?? curTo;
+          if (nextFrom != curFrom || nextTo != curTo) {
+            await txn.update(
+              'trip_settlements',
+              {'fromMember': nextFrom, 'toMember': nextTo},
+              where: 'id = ?',
+              whereArgs: [row['id']],
+            );
+          }
+        }
       }
     });
+  }
+
+  Future<TripSettlementPayment> createTripSettlement(
+    TripSettlementPayment payment,
+  ) async {
+    final db = await instance.database;
+    final map = payment.toMap()..remove('id');
+    final id = await db.insert('trip_settlements', map);
+    return payment.copyWith(id: id);
+  }
+
+  Future<List<TripSettlementPayment>> readTripSettlements(int tripId) async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'trip_settlements',
+      where: 'tripId = ?',
+      whereArgs: [tripId],
+      orderBy: 'date DESC, id DESC',
+    );
+    return rows.map(TripSettlementPayment.fromMap).toList();
+  }
+
+  Future<List<TripSettlementPayment>> readAllTripSettlements() async {
+    final db = await instance.database;
+    final rows = await db.query(
+      'trip_settlements',
+      orderBy: 'date DESC, id DESC',
+    );
+    return rows.map(TripSettlementPayment.fromMap).toList();
+  }
+
+  Future<int> deleteTripSettlement(int id) async {
+    final db = await instance.database;
+    return await db.delete(
+      'trip_settlements',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   Future<int> markAllPendingTripExpensesSettled(int tripId) async {
@@ -900,6 +977,7 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
     required List<CategoryReportStat> categoryReportStats,
     required List<Trip> trips,
     required List<TripExpense> tripExpenses,
+    List<TripSettlementPayment> tripSettlements = const [],
     List<MonthlyIncome> monthlyIncomes = const [],
     List<CreditCardExpense> creditCardExpenses = const [],
     required bool replaceExisting,
@@ -909,6 +987,7 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
       if (replaceExisting) {
         await txn.delete('credit_card_expenses');
         await txn.delete('monthly_incomes');
+        await txn.delete('trip_settlements');
         await txn.delete('trip_expenses');
         await txn.delete('trips');
         await txn.delete('expenses');
@@ -933,6 +1012,9 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
         }
         for (final tripExp in tripExpenses) {
           await txn.insert('trip_expenses', tripExp.toMap());
+        }
+        for (final settlement in tripSettlements) {
+          await txn.insert('trip_settlements', settlement.toMap());
         }
         for (final income in monthlyIncomes) {
           await txn.insert(
@@ -1100,6 +1182,36 @@ CREATE TABLE IF NOT EXISTS category_report_stats (
             ).toMap()
               ..remove('id'),
           );
+        }
+      }
+
+      if (tripSettlements.isNotEmpty) {
+        final existingSettlements = (await txn.query('trip_settlements'))
+            .map(TripSettlementPayment.fromMap)
+            .toList();
+        final settleSigs = {
+          for (final s in existingSettlements)
+            '${s.tripId}|${s.fromMember}|${s.toMember}|${s.amount}|${s.date.toIso8601String()}',
+        };
+        for (final s in tripSettlements) {
+          final mappedTripId = tripIdMap[s.tripId];
+          if (mappedTripId == null) continue;
+          final sig =
+              '$mappedTripId|${s.fromMember}|${s.toMember}|${s.amount}|${s.date.toIso8601String()}';
+          if (settleSigs.add(sig)) {
+            await txn.insert(
+              'trip_settlements',
+              TripSettlementPayment(
+                tripId: mappedTripId,
+                fromMember: s.fromMember,
+                toMember: s.toMember,
+                amount: s.amount,
+                date: s.date,
+                note: s.note,
+              ).toMap()
+                ..remove('id'),
+            );
+          }
         }
       }
 

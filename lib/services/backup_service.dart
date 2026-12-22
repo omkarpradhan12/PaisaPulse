@@ -32,6 +32,7 @@ class ParsedBackup {
   final List<CategoryReportStat> categoryReportStats;
   final List<Trip> trips;
   final List<TripExpense> tripExpenses;
+  final List<TripSettlementPayment> tripSettlements;
   final List<MonthlyIncome> monthlyIncomes;
   final List<CreditCardExpense> creditCardExpenses;
   final Map<String, dynamic> preferences;
@@ -47,6 +48,7 @@ class ParsedBackup {
     required this.categoryReportStats,
     required this.trips,
     required this.tripExpenses,
+    this.tripSettlements = const [],
     this.monthlyIncomes = const [],
     this.creditCardExpenses = const [],
     required this.preferences,
@@ -58,7 +60,7 @@ class ParsedBackup {
 class BackupService {
   static const MethodChannel _backupChannel =
       MethodChannel('com.example.paisa_pulse/backup');
-  static const int currentBackupVersion = 3;
+  static const int currentBackupVersion = 4;
 
   static Future<String> buildBackupJson({
     bool includeXlsxFiles = true,
@@ -71,6 +73,7 @@ class BackupService {
     final categoryStats = await db.readAllCategoryStats();
     final trips = await db.readAllTrips();
     final tripExpenses = await db.readAllTripExpenses();
+    final tripSettlements = await db.readAllTripSettlements();
     final monthlyIncomes = await db.readAllMonthlyIncomes();
     final creditCardExpenses = await db.readAllCreditCardExpenses();
 
@@ -127,6 +130,7 @@ class BackupService {
       'categoryReportStats': categoryStats.map((st) => st.toMap()).toList(),
       'trips': trips.map((t) => t.toMap()).toList(),
       'tripExpenses': tripExpenses.map((te) => te.toMap()).toList(),
+      'tripSettlements': tripSettlements.map((ts) => ts.toMap()).toList(),
       'monthlyIncomes': monthlyIncomes.map((i) => i.toMap()).toList(),
       'creditCardExpenses': creditCardExpenses.map((c) => c.toMap()).toList(),
       'preferences': preferences,
@@ -213,6 +217,8 @@ class BackupService {
     final trips = readList('trips').map(Trip.fromMap).toList();
     final tripExpenses =
         readList('tripExpenses').map(TripExpense.fromMap).toList();
+    final tripSettlements =
+        readList('tripSettlements').map(TripSettlementPayment.fromMap).toList();
     final monthlyIncomes =
         readList('monthlyIncomes').map(MonthlyIncome.fromMap).toList();
     final creditCardExpenses =
@@ -254,6 +260,7 @@ class BackupService {
       categoryReportStats: categoryReportStats,
       trips: trips,
       tripExpenses: tripExpenses,
+      tripSettlements: tripSettlements,
       monthlyIncomes: monthlyIncomes,
       creditCardExpenses: creditCardExpenses,
       preferences: preferences,
@@ -275,6 +282,7 @@ class BackupService {
       categoryReportStats: backup.categoryReportStats,
       trips: backup.trips,
       tripExpenses: backup.tripExpenses,
+      tripSettlements: backup.tripSettlements,
       monthlyIncomes: backup.monthlyIncomes,
       creditCardExpenses: backup.creditCardExpenses,
       replaceExisting: replace,
