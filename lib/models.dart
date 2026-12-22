@@ -1031,6 +1031,71 @@ class TripSettlementTransfer {
   });
 }
 
+class TripSettlementPayment {
+  final int? id;
+  final int tripId;
+  final String fromMember;
+  final String toMember;
+  final double amount;
+  final DateTime date;
+  final String note;
+
+  TripSettlementPayment({
+    this.id,
+    required this.tripId,
+    required String fromMember,
+    required String toMember,
+    required this.amount,
+    required this.date,
+    this.note = '',
+  }) : fromMember = fromMember.trim(),
+       toMember = toMember.trim();
+
+  TripSettlementPayment copyWith({
+    int? id,
+    int? tripId,
+    String? fromMember,
+    String? toMember,
+    double? amount,
+    DateTime? date,
+    String? note,
+  }) {
+    return TripSettlementPayment(
+      id: id ?? this.id,
+      tripId: tripId ?? this.tripId,
+      fromMember: fromMember ?? this.fromMember,
+      toMember: toMember ?? this.toMember,
+      amount: amount ?? this.amount,
+      date: date ?? this.date,
+      note: note ?? this.note,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'tripId': tripId,
+      'fromMember': fromMember,
+      'toMember': toMember,
+      'amount': amount,
+      'date': date.toIso8601String(),
+      'note': note,
+    };
+  }
+
+  factory TripSettlementPayment.fromMap(Map<String, dynamic> map) {
+    return TripSettlementPayment(
+      id: map['id'] as int?,
+      tripId: map['tripId'] as int,
+      fromMember: (map['fromMember'] as String?) ?? '',
+      toMember: (map['toMember'] as String?) ?? '',
+      amount: (map['amount'] as num).toDouble(),
+      date: DateTime.parse(map['date'] as String),
+      note: (map['note'] as String?) ?? '',
+    );
+  }
+}
+
 class TripBreakdown {
   final double totalSpent;
   final double sharedTotal;
@@ -1045,6 +1110,7 @@ class TripBreakdown {
   final int settledSplitCount;
   final List<TripParticipantSummary> participantSummaries;
   final List<TripSettlementTransfer> pendingTransfers;
+  final List<TripSettlementPayment> recordedSettlements;
 
   const TripBreakdown({
     required this.totalSpent,
@@ -1060,9 +1126,14 @@ class TripBreakdown {
     required this.settledSplitCount,
     required this.participantSummaries,
     required this.pendingTransfers,
+    this.recordedSettlements = const [],
   });
 
-  factory TripBreakdown.compute(Trip trip, List<TripExpense> items) {
+  factory TripBreakdown.compute(
+    Trip trip,
+    List<TripExpense> items, {
+    List<TripSettlementPayment> settlements = const [],
+  }) {
     final activeMembers = trip.participants;
     final totalShares = trip.totalShares;
     final selfName = trip.selfName;
@@ -1120,6 +1191,14 @@ class TripBreakdown {
       }
     }
 
+    final settlementDeltaBy = <String, double>{};
+    for (final s in settlements) {
+      final from = resolveMember(s.fromMember);
+      final to = resolveMember(s.toMember);
+      settlementDeltaBy[from] = (settlementDeltaBy[from] ?? 0.0) + s.amount;
+      settlementDeltaBy[to] = (settlementDeltaBy[to] ?? 0.0) - s.amount;
+    }
+
     final pendingPerShare = totalShares > 0 ? pendingShared / totalShares : 0.0;
     final summaries = <TripParticipantSummary>[];
     final nonZeroBalances = <MapEntry<String, double>>[];
@@ -1131,7 +1210,8 @@ class TripBreakdown {
       final paidPend = paidPendingBy[member] ?? 0.0;
       final paidPers = paidPersonalBy[member] ?? 0.0;
       final shareOwed = pendingPerShare * weight;
-      final net = paidPend - shareOwed;
+      final net =
+          paidPend - shareOwed + (settlementDeltaBy[member] ?? 0.0);
 
       summaries.add(
         TripParticipantSummary(
@@ -1153,6 +1233,8 @@ class TripBreakdown {
 
     final transfers = _simplifyTransfers(nonZeroBalances);
     final share = ((shared / totalShares) * trip.selfShares) + personal;
+    final sortedSettlements = List<TripSettlementPayment>.from(settlements)
+      ..sort((a, b) => b.date.compareTo(a.date));
 
     return TripBreakdown(
       totalSpent: shared + personal + excluded,
@@ -1168,6 +1250,7 @@ class TripBreakdown {
       settledSplitCount: settledCount,
       participantSummaries: List.unmodifiable(summaries),
       pendingTransfers: List.unmodifiable(transfers),
+      recordedSettlements: List.unmodifiable(sortedSettlements),
     );
   }
 

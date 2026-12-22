@@ -21,6 +21,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum DashboardChartType { pie, bar, trend }
+enum DashboardPageMode { glance, summary }
 
 class ExportedReport {
   final String fileName;
@@ -79,6 +80,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   bool _trendCumulative = false;
   bool _didCheckIncomePrompt = false;
   bool _isIncomeDialogOpen = false;
+  DashboardPageMode _pageMode = DashboardPageMode.glance;
+  bool _reportsExpanded = false;
 
   bool get _isViewingReport => _selectedExportedReport != null && _loadedReportData != null;
   double get _activeTotalExpenses => _isViewingReport ? _loadedReportData!.totalAmount : _totalExpenses;
@@ -1070,7 +1073,59 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     );
   }
 
-  Widget _buildExportPanel() {
+  Widget _buildExportPanel({bool collapsibleWhenEmpty = true}) {
+    if (_exportedReports.isEmpty && collapsibleWhenEmpty && !_reportsExpanded) {
+      return InkWell(
+        onTap: () => setState(() => _reportsExpanded = true),
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: AppTheme.getCardColor(context),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppTheme.getBorderColor(context)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.folder_outlined,
+                size: 18,
+                color: AppTheme.getTextMuted(context),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Exported reports · None yet',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.getTextMain(context),
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(
+                  Icons.refresh,
+                  size: 18,
+                  color: AppTheme.primaryGreen,
+                ),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                onPressed: _loadExportedReports,
+              ),
+              const SizedBox(width: 6),
+              Icon(
+                Icons.expand_more,
+                size: 18,
+                color: AppTheme.getTextMuted(context),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1085,16 +1140,29 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text('Exported reports', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.getTextMain(context))),
-              IconButton(
-                icon: const Icon(Icons.refresh, color: AppTheme.primaryGreen),
-                onPressed: _loadExportedReports,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.refresh, color: AppTheme.primaryGreen),
+                    onPressed: _loadExportedReports,
+                  ),
+                  if (_exportedReports.isEmpty && collapsibleWhenEmpty)
+                    IconButton(
+                      icon: Icon(
+                        Icons.expand_less,
+                        color: AppTheme.getTextMuted(context),
+                      ),
+                      onPressed: () => setState(() => _reportsExpanded = false),
+                    ),
+                ],
               ),
             ],
           ),
           const SizedBox(height: 12),
           if (_exportedReports.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 24),
+              padding: const EdgeInsets.symmetric(vertical: 16),
               child: Text('No exported reports yet.', style: TextStyle(color: AppTheme.getTextMuted(context))),
             )
           else
@@ -1389,95 +1457,23 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
-
-              // Summary Cards
-              Row(
-                children: [
-                  Expanded(child: _buildSummaryCard('Total Expenses', _formatCurrency(_activeTotalExpenses), AppTheme.primaryGreen, Icons.account_balance_wallet)),
-                  const SizedBox(width: 12),
-                  Expanded(child: _buildSummaryCard('Transactions', '$_activeTransactionCount', AppTheme.primaryBlue, Icons.receipt_long)),
-                  const SizedBox(width: 12),
-                  Expanded(child: _buildSummaryCard('Avg. Expense', _formatCurrency(_activeAvgExpense), const Color(0xFF8E24AA), Icons.show_chart)),
-                ],
-              ),
-              const SizedBox(height: 14),
-              _buildMonthlyIncomeCard(),
-              _buildCreditCardBillsSection(),
-              const SizedBox(height: 20),
-
-              // Chart Section
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Expenses Overview', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                  _buildChartTypeSelector(),
-                ],
-              ),
               const SizedBox(height: 16),
-              if (_activeTotalExpenses > 0)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildActiveChart(),
-                    const SizedBox(height: 16),
-                    ListView(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      children: _buildLegend(),
-                    )
-                  ],
-                )
-              else
-                const Center(child: Padding(padding: EdgeInsets.all(32), child: Text("No expenses yet"))),
-              const SizedBox(height: 24),
-
-              // Recent Transactions
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    _isViewingReport ? 'Report Transactions' : 'Recent Transactions',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                  if (_isViewingReport && _loadedReportData!.expenses.length > 4)
-                    TextButton(
-                      onPressed: () => setState(() => _showAllReportTransactions = !_showAllReportTransactions),
-                      child: Text(
-                        _showAllReportTransactions ? 'Show Less' : 'Show All (${_loadedReportData!.expenses.length})',
-                        style: const TextStyle(color: AppTheme.primaryGreen),
+              _buildDashboardPagePill(),
+              const SizedBox(height: 16),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: _pageMode == DashboardPageMode.glance
+                    ? KeyedSubtree(
+                        key: const ValueKey('dashboard_glance'),
+                        child: _buildGlancePage(),
+                      )
+                    : KeyedSubtree(
+                        key: const ValueKey('dashboard_summary'),
+                        child: _buildSummaryPage(includeReports: !isWide),
                       ),
-                    )
-                  else if (!_isViewingReport)
-                    TextButton(
-                      onPressed: widget.onViewAllPressed,
-                      child: const Text('View All', style: TextStyle(color: AppTheme.primaryGreen)),
-                    )
-                ],
               ),
-              const SizedBox(height: 8),
-              if (_isViewingReport && _activeRecentExpenses.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    'No records in this report yet. Tap "Add Record" above to add one.',
-                    style: TextStyle(color: AppTheme.getTextMuted(context), fontSize: 13),
-                  ),
-                )
-              else
-                ..._activeRecentExpenses.asMap().entries.map((entry) {
-                  final index = entry.key;
-                  final exp = entry.value;
-                  final cat = _activeCategories.firstWhere(
-                    (c) => c.id == exp.categoryId,
-                    orElse: () => ExpenseCategory(name: 'Unknown', colorValue: 0xFF9E9E9E, iconCodePoint: Icons.error.codePoint),
-                  );
-                  return _buildTransactionItem(
-                    exp,
-                    cat,
-                    reportIndex: _isViewingReport ? index : null,
-                  );
-                }),
             ],
           );
 
@@ -1496,7 +1492,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   width: 320,
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.only(top: 16, right: 16, bottom: 16),
-                    child: _buildExportPanel(),
+                    child: _buildExportPanel(collapsibleWhenEmpty: false),
                   ),
                 ),
               ],
@@ -1505,16 +1501,423 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                mainColumn,
-                const SizedBox(height: 16),
-                _buildExportPanel(),
-              ],
-            ),
+            child: mainColumn,
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildDashboardPagePill() {
+    final isGlance = _pageMode == DashboardPageMode.glance;
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.getBorderColor(context)),
+      ),
+      child: Stack(
+        children: [
+          AnimatedAlign(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: isGlance ? Alignment.centerLeft : Alignment.centerRight,
+            child: FractionallySizedBox(
+              widthFactor: 0.5,
+              heightFactor: 1.0,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.primaryGreen.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppTheme.primaryGreen.withValues(alpha: 0.55),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () =>
+                      setState(() => _pageMode = DashboardPageMode.glance),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.bolt_rounded,
+                          size: 16,
+                          color: isGlance
+                              ? AppTheme.primaryGreen
+                              : AppTheme.getTextMuted(context),
+                        ),
+                        const SizedBox(width: 6),
+                        AnimatedDefaultTextStyle(
+                          duration: const Duration(milliseconds: 200),
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight:
+                                isGlance ? FontWeight.w700 : FontWeight.w500,
+                            color: isGlance
+                                ? AppTheme.primaryGreen
+                                : AppTheme.getTextMuted(context),
+                          ),
+                          child: const Text('Glance'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: InkWell(
+                  onTap: () =>
+                      setState(() => _pageMode = DashboardPageMode.summary),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.analytics_outlined,
+                          size: 16,
+                          color: !isGlance
+                              ? AppTheme.primaryGreen
+                              : AppTheme.getTextMuted(context),
+                        ),
+                        const SizedBox(width: 6),
+                        AnimatedDefaultTextStyle(
+                          duration: const Duration(milliseconds: 200),
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight:
+                                !isGlance ? FontWeight.w700 : FontWeight.w500,
+                            color: !isGlance
+                                ? AppTheme.primaryGreen
+                                : AppTheme.getTextMuted(context),
+                          ),
+                          child: const Text('Summary'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGlancePage() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _buildSummaryCard(
+                'Total Expenses',
+                _formatCurrency(_activeTotalExpenses),
+                AppTheme.primaryGreen,
+                Icons.account_balance_wallet,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSummaryCard(
+                'Transactions',
+                '$_activeTransactionCount',
+                AppTheme.primaryBlue,
+                Icons.receipt_long,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildSummaryCard(
+                'Avg. Expense',
+                _formatCurrency(_activeAvgExpense),
+                const Color(0xFF8E24AA),
+                Icons.show_chart,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _buildMonthlyIncomeCard(),
+        _buildCreditCardBillsSection(),
+        const SizedBox(height: 20),
+        if (!_isViewingReport)
+          _buildTransactionsSection(isReportSection: false)
+        else
+          InkWell(
+            onTap: () => setState(() => _pageMode = DashboardPageMode.summary),
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppTheme.getCardColor(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppTheme.primaryGreen.withValues(alpha: 0.45),
+                ),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.analytics_outlined, color: AppTheme.primaryGreen),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Viewing exported report — open Summary for full chart, categories & report rows.',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  Icon(Icons.chevron_right, color: AppTheme.primaryGreen),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSummaryPage({required bool includeReports}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!_isViewingReport) ...[
+          _buildBudgetHealthGrid(),
+          const SizedBox(height: 18),
+        ],
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Expenses Overview',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            _buildChartTypeSelector(),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (_activeTotalExpenses > 0)
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildActiveChart(),
+              const SizedBox(height: 16),
+              ListView(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                children: _buildLegend(),
+              ),
+            ],
+          )
+        else
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.all(32),
+              child: Text('No expenses yet'),
+            ),
+          ),
+        if (_isViewingReport) ...[
+          const SizedBox(height: 22),
+          _buildTransactionsSection(isReportSection: true),
+        ],
+        if (includeReports) ...[
+          const SizedBox(height: 20),
+          _buildExportPanel(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildTransactionsSection({required bool isReportSection}) {
+    final visible = _activeRecentExpenses;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              isReportSection ? 'Report Transactions' : 'Recent Transactions',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            if (isReportSection && _loadedReportData!.expenses.length > 4)
+              TextButton(
+                onPressed: () => setState(
+                  () => _showAllReportTransactions = !_showAllReportTransactions,
+                ),
+                child: Text(
+                  _showAllReportTransactions
+                      ? 'Show Less'
+                      : 'Show All (${_loadedReportData!.expenses.length})',
+                  style: const TextStyle(color: AppTheme.primaryGreen),
+                ),
+              )
+            else if (!isReportSection)
+              TextButton(
+                onPressed: widget.onViewAllPressed,
+                child: const Text(
+                  'View All',
+                  style: TextStyle(color: AppTheme.primaryGreen),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (isReportSection && visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              'No records in this report yet. Tap "Add Record" above to add one.',
+              style: TextStyle(
+                color: AppTheme.getTextMuted(context),
+                fontSize: 13,
+              ),
+            ),
+          )
+        else if (visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: Text(
+                'No expenses yet',
+                style: TextStyle(
+                  color: AppTheme.getTextMuted(context),
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          )
+        else
+          ...visible.asMap().entries.map((entry) {
+            final index = entry.key;
+            final exp = entry.value;
+            final cat = _activeCategories.firstWhere(
+              (c) => c.id == exp.categoryId,
+              orElse: () => ExpenseCategory(
+                name: 'Unknown',
+                colorValue: 0xFF9E9E9E,
+                iconCodePoint: Icons.error.codePoint,
+              ),
+            );
+            return _buildTransactionItem(
+              exp,
+              cat,
+              reportIndex: isReportSection ? index : null,
+            );
+          }),
+      ],
+    );
+  }
+
+  Widget _buildBudgetHealthGrid() {
+    final income = _activeMonthlyIncome;
+    final now = DateTime.now();
+    final daysInMonth = DateUtils.getDaysInMonth(now.year, now.month);
+    final elapsedDays = now.day.clamp(1, daysInMonth);
+    final remainingDays = (daysInMonth - elapsedDays).clamp(0, daysInMonth);
+    final spent = _activeTotalExpenses;
+    final dailyPace = spent / elapsedDays;
+    final projectedTotal = dailyPace * daysInMonth;
+
+    final hasIncome = income != null && income > 0;
+    final remaining = hasIncome ? income - spent : 0.0;
+    final safeDaily = hasIncome && remaining > 0
+        ? remaining / (remainingDays > 0 ? remainingDays : 1)
+        : null;
+
+    final forecastColor = !hasIncome
+        ? AppTheme.primaryBlue
+        : (projectedTotal > income
+            ? AppTheme.primaryRed
+            : (projectedTotal >= income * 0.85
+                ? AppTheme.primaryYellow
+                : AppTheme.primaryGreen));
+
+    final safeValueText = !hasIncome
+        ? 'No income'
+        : (safeDaily != null
+            ? '${_formatCurrency(safeDaily)}/d'
+            : 'Over pace');
+    final safeColor = !hasIncome
+        ? AppTheme.getTextMuted(context)
+        : (safeDaily != null ? AppTheme.primaryBlue : AppTheme.primaryRed);
+
+    return Row(
+      children: [
+        Expanded(
+          child: _buildHealthMetricTile(
+            label: 'Pace / day',
+            value: '${_formatCurrency(dailyPace)}/d',
+            color: AppTheme.primaryBlue,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _buildHealthMetricTile(
+            label: 'Forecast',
+            value: _formatCurrency(projectedTotal),
+            color: forecastColor,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _buildHealthMetricTile(
+            label: 'Safe / day',
+            value: safeValueText,
+            color: safeColor,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHealthMetricTile({
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.getCardColor(context),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: AppTheme.getTextMuted(context),
+              fontSize: 11,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 5),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1699,8 +2102,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     final elapsedDays = now.day.clamp(1, daysInMonth);
     final remainingDays = (daysInMonth - elapsedDays).clamp(0, daysInMonth);
     final spent = _activeTotalExpenses;
-    final dailyPace = spent / elapsedDays;
-    final projectedTotal = dailyPace * daysInMonth;
 
     if (income == null || income <= 0) {
       if (_isViewingReport) return const SizedBox.shrink();
@@ -1711,86 +2112,56 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: AppTheme.getBorderColor(context)),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primaryGreen.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(
-                    Icons.savings_outlined,
-                    color: AppTheme.primaryGreen,
-                    size: 18,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Monthly Income',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        'Set income for ${DateFormat('MMM yyyy').format(now)} to track savings dip',
-                        style: TextStyle(
-                          color: AppTheme.getTextMuted(context),
-                          fontSize: 11,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: _openMonthlyIncomeDialog,
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(
-                      color: AppTheme.primaryGreen.withValues(alpha: 0.6),
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text(
-                    'Set Income',
-                    style: TextStyle(color: AppTheme.primaryGreen, fontSize: 12),
-                  ),
-                ),
-              ],
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppTheme.primaryGreen.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.savings_outlined,
+                color: AppTheme.primaryGreen,
+                size: 18,
+              ),
             ),
-            if (spent > 0) ...[
-              const SizedBox(height: 8),
-              Divider(height: 1, color: AppTheme.getBorderColor(context)),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const Text(
+                    'Monthly Income',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
                   Text(
-                    'Pace: ${_formatCurrency(dailyPace)}/day',
+                    'Set income for ${DateFormat('MMM yyyy').format(now)} to track savings dip',
                     style: TextStyle(
                       color: AppTheme.getTextMuted(context),
                       fontSize: 11,
                     ),
-                  ),
-                  Text(
-                    'Forecast: ${_formatCurrency(projectedTotal)}',
-                    style: const TextStyle(
-                      color: AppTheme.primaryBlue,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
-            ],
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: _openMonthlyIncomeDialog,
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(
+                  color: AppTheme.primaryGreen.withValues(alpha: 0.6),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text(
+                'Set Income',
+                style: TextStyle(color: AppTheme.primaryGreen, fontSize: 12),
+              ),
+            ),
           ],
         ),
       );
@@ -1805,11 +2176,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         : (pct >= 85 ? AppTheme.primaryYellow : AppTheme.primaryGreen);
     final safeDailyRemaining =
         remaining > 0 ? remaining / (remainingDays > 0 ? remainingDays : 1) : null;
-    final forecastColor = projectedTotal > income
-        ? AppTheme.primaryRed
-        : (projectedTotal >= income * 0.85
-            ? AppTheme.primaryYellow
-            : AppTheme.primaryGreen);
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1890,15 +2256,34 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           ),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                '${pct.toStringAsFixed(0)}% spent (${_formatCurrency(spent)})',
-                style: TextStyle(
-                  color: AppTheme.getTextMuted(context),
-                  fontSize: 11,
+              Expanded(
+                child: Text(
+                  '${pct.toStringAsFixed(0)}% spent (${_formatCurrency(spent)})',
+                  style: TextStyle(
+                    color: AppTheme.getTextMuted(context),
+                    fontSize: 11,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (safeDailyRemaining != null && !_isViewingReport)
+                Container(
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primaryBlue.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'Safe: ${_formatCurrency(safeDailyRemaining)}/day',
+                    style: const TextStyle(
+                      color: AppTheme.primaryBlue,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               Text(
                 isOver
                     ? 'Savings dip: ${_formatCurrency(-remaining)}'
@@ -1911,45 +2296,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               ),
             ],
           ),
-          if (!_isViewingReport) ...[
-            const SizedBox(height: 8),
-            Divider(height: 1, color: AppTheme.getBorderColor(context)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 12,
-              runSpacing: 4,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Pace: ${_formatCurrency(dailyPace)}/day',
-                  style: TextStyle(
-                    color: AppTheme.getTextMuted(context),
-                    fontSize: 11,
-                  ),
-                ),
-                Text(
-                  'Forecast: ${_formatCurrency(projectedTotal)}',
-                  style: TextStyle(
-                    color: forecastColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  safeDailyRemaining != null
-                      ? 'Safe: ${_formatCurrency(safeDailyRemaining)}/day'
-                      : 'Over pace by ${_formatCurrency((projectedTotal - income).clamp(0, double.infinity))}',
-                  style: TextStyle(
-                    color: safeDailyRemaining != null
-                        ? AppTheme.primaryBlue
-                        : AppTheme.primaryRed,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ],
         ],
       ),
     );
@@ -2843,17 +3189,22 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   }
 
   List<Widget> _buildLegend() {
-    return _activeCategoryTotals.entries.map((entry) {
+    final sortedEntries = _activeCategoryTotals.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return sortedEntries.map((entry) {
       final cat = _resolveCategory(entry.key);
       final budget = cat.monthlyBudget;
       final hasBudget = budget != null && budget > 0;
       final isOverBudget = hasBudget && entry.value > budget;
-      final ratio = hasBudget ? (entry.value / budget).clamp(0.0, 1.0) : 0.0;
+      final shareRatio = _activeTotalExpenses > 0
+          ? (entry.value / _activeTotalExpenses).clamp(0.0, 1.0)
+          : 0.0;
+      final ratio = hasBudget ? (entry.value / budget).clamp(0.0, 1.0) : shareRatio;
       final barColor = isOverBudget
           ? AppTheme.primaryRed
           : (hasBudget && entry.value / budget >= 0.8
               ? AppTheme.primaryYellow
-              : cat.color);
+              : (hasBudget ? cat.color : cat.color.withValues(alpha: 0.6)));
 
       return InkWell(
         onTap: () => showCategoryTransactionsSheet(
@@ -2932,21 +3283,19 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   ),
                 ],
               ),
-              if (hasBudget) ...[
-                const SizedBox(height: 4),
-                Padding(
-                  padding: const EdgeInsets.only(left: 32),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: ratio,
-                      minHeight: 4,
-                      backgroundColor: AppTheme.getBorderColor(context),
-                      valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                    ),
+              const SizedBox(height: 4),
+              Padding(
+                padding: const EdgeInsets.only(left: 32),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 4,
+                    backgroundColor: AppTheme.getBorderColor(context),
+                    valueColor: AlwaysStoppedAnimation<Color>(barColor),
                   ),
                 ),
-              ],
+              ),
             ],
           ),
         ),

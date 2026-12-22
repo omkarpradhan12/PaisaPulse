@@ -30,6 +30,7 @@ class FakeDatabaseHelper extends DatabaseHelper {
   int _nextStatId = 1;
   int _nextTripId = 1;
   int _nextTripExpenseId = 1;
+  int _nextTripSettlementId = 1;
   int _nextCreditCardExpenseId = 1;
 
   final List<ExpenseCategory> categories = [
@@ -52,6 +53,7 @@ class FakeDatabaseHelper extends DatabaseHelper {
   final List<CategoryReportStat> categoryStats = [];
   final List<Trip> trips = [];
   final List<TripExpense> tripExpenses = [];
+  final List<TripSettlementPayment> tripSettlements = [];
   final Map<String, MonthlyIncome> monthlyIncomes = {};
   final List<CreditCardExpense> creditCardExpenses = [];
 
@@ -316,6 +318,45 @@ class FakeDatabaseHelper extends DatabaseHelper {
         tripExpenses[i] = exp.copyWith(paidBy: nextPaidBy);
       }
     }
+    for (var i = 0; i < tripSettlements.length; i++) {
+      final s = tripSettlements[i];
+      if (s.tripId != updatedTrip.id) continue;
+      final nextFrom = renames[s.fromMember] ?? s.fromMember;
+      final nextTo = renames[s.toMember] ?? s.toMember;
+      if (nextFrom != s.fromMember || nextTo != s.toMember) {
+        tripSettlements[i] = s.copyWith(fromMember: nextFrom, toMember: nextTo);
+      }
+    }
+  }
+
+  @override
+  Future<TripSettlementPayment> createTripSettlement(
+    TripSettlementPayment payment,
+  ) async {
+    final created = payment.copyWith(id: _nextTripSettlementId++);
+    tripSettlements.add(created);
+    return created;
+  }
+
+  @override
+  Future<List<TripSettlementPayment>> readTripSettlements(int tripId) async {
+    final list = tripSettlements.where((s) => s.tripId == tripId).toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
+  }
+
+  @override
+  Future<List<TripSettlementPayment>> readAllTripSettlements() async {
+    final list = List<TripSettlementPayment>.from(tripSettlements)
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
+  }
+
+  @override
+  Future<int> deleteTripSettlement(int id) async {
+    final before = tripSettlements.length;
+    tripSettlements.removeWhere((s) => s.id == id);
+    return before - tripSettlements.length;
   }
 
   @override
@@ -491,11 +532,15 @@ class FakeDatabaseHelper extends DatabaseHelper {
     required List<CategoryReportStat> categoryReportStats,
     required List<Trip> trips,
     required List<TripExpense> tripExpenses,
+    List<TripSettlementPayment> tripSettlements = const [],
     List<MonthlyIncome> monthlyIncomes = const [],
     List<CreditCardExpense> creditCardExpenses = const [],
     required bool replaceExisting,
   }) async {
     if (replaceExisting) {
+      this.tripSettlements
+        ..clear()
+        ..addAll(tripSettlements);
       this.creditCardExpenses
         ..clear()
         ..addAll(creditCardExpenses);
@@ -607,6 +652,29 @@ class FakeDatabaseHelper extends DatabaseHelper {
 
     for (final inc in monthlyIncomes) {
       this.monthlyIncomes.putIfAbsent(inc.monthKey, () => inc);
+    }
+
+    final settleSigs = {
+      for (final s in this.tripSettlements)
+        '${s.tripId}|${s.fromMember}|${s.toMember}|${s.amount}|${s.date.toIso8601String()}',
+    };
+    for (final s in tripSettlements) {
+      final mappedTripId = tripIdMap[s.tripId];
+      if (mappedTripId == null) continue;
+      final sig =
+          '$mappedTripId|${s.fromMember}|${s.toMember}|${s.amount}|${s.date.toIso8601String()}';
+      if (settleSigs.add(sig)) {
+        await createTripSettlement(
+          TripSettlementPayment(
+            tripId: mappedTripId,
+            fromMember: s.fromMember,
+            toMember: s.toMember,
+            amount: s.amount,
+            date: s.date,
+            note: s.note,
+          ),
+        );
+      }
     }
 
     final ccSigs = {
@@ -1057,6 +1125,9 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
+
     // Open the exported report
     await tester.ensureVisible(find.text('expenses_export_2026_10.xlsx'));
     await tester.tap(find.text('expenses_export_2026_10.xlsx'));
@@ -1215,10 +1286,13 @@ void main() {
     expect(find.text('Iced latte'), findsOneWidget);
     expect(find.text('₹ 300'), findsWidgets);
 
-    // 4. Verify Dashboard reflects the expense, over-budget alert, and Pie / Bar / Trend charts
+    // 4. Verify Dashboard reflects the expense on Glance, and over-budget alert & Pie / Bar / Trend charts on Summary
     await tester.tap(navTab('Dashboard'));
     await tester.pumpAndSettle();
     expect(find.text('Iced latte'), findsOneWidget);
+
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
     expect(find.byType(PieChart), findsOneWidget);
 
@@ -1870,8 +1944,11 @@ void main() {
     expect(find.text('Income: ₹ 15,000'), findsOneWidget);
     expect(find.text('Left: ₹ 2,600'), findsOneWidget);
 
-    // Clear snackbar before interacting with the pie chart underneath
+    // Clear snackbar before interacting with the Summary tab & pie chart underneath
     await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Summary'));
     await tester.pumpAndSettle();
 
     // InteractivePieChart drag spin works cleanly
@@ -1973,14 +2050,24 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
-    // Forecast & CC bill reminder & upcoming pool are visible on Dashboard
-    expect(find.textContaining('Pace:'), findsOneWidget);
-    expect(find.textContaining('Forecast:'), findsOneWidget);
+    // Glance pill shows simplified Income + CC bill reminder + upcoming pool
+    expect(find.text('Glance'), findsOneWidget);
+    expect(find.text('Summary'), findsOneWidget);
     expect(find.text('HDFC Card Bill Due'), findsOneWidget);
     expect(find.textContaining('Next-Month Credit Card Pool'), findsOneWidget);
     expect(find.text('Mark Paid'), findsOneWidget);
 
-    // Mark due CC bill paid -> creates 1 aggregated ₹ 2,000 expense in live expenses
+    // Summary pill shows dedicated 3-column Budget Health Grid & collapsed reports
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pace / day'), findsOneWidget);
+    expect(find.text('Forecast'), findsOneWidget);
+    expect(find.text('Safe / day'), findsOneWidget);
+    expect(find.text('Exported reports · None yet'), findsOneWidget);
+
+    // Return to Glance & Mark due CC bill paid -> creates 1 aggregated ₹ 2,000 expense in live expenses
+    await tester.tap(find.text('Glance'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Mark Paid'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm Paid'));
@@ -2053,7 +2140,9 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
-    // Tap Food legend row -> opens in-place sheet without switching tabs
+    // Switch to Summary & tap Food legend row -> opens in-place sheet without switching tabs
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
     final foodLegend = find.widgetWithText(InkWell, 'Food').first;
     await tester.ensureVisible(foodLegend);
     await tester.pumpAndSettle();
@@ -2062,7 +2151,7 @@ void main() {
 
     expect(find.text('1 main (₹ 350)'), findsOneWidget);
     expect(find.text('Trips (1)'), findsOneWidget);
-    expect(find.text('Filter Coffee & Dosa'), findsNWidgets(2));
+    expect(find.text('Filter Coffee & Dosa'), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.close).first);
     await tester.pumpAndSettle();
@@ -2083,6 +2172,30 @@ void main() {
     expect(find.byType(QrImageView), findsOneWidget);
     expect(find.text('rahul@okaxis'), findsOneWidget);
     expect(find.text('Copy UPI'), findsOneWidget);
+
+    // Mark individual settlement settled right from the QR dialog -> clears Pending Settlements
+    await tester.tap(find.text('Mark Settled'));
+    await tester.pumpAndSettle();
+    expect(find.text('All pending settlements are cleared.'), findsOneWidget);
+    expect(find.text('Recorded Settlements (1)'), findsOneWidget);
+    expect(fakeDb.tripSettlements.length, 1);
+
+    // Trip total & Your Share stay unchanged at ₹ 500
+    expect(find.text('₹ 500'), findsWidgets);
+
+    // Verify Backup v4 round-trips tripSettlements
+    final v4Json = await BackupService.buildBackupJson(includeXlsxFiles: false);
+    final v4Parsed = BackupService.parseAndValidateBackup(v4Json);
+    expect(v4Parsed.schemaVersion, 4);
+    expect(v4Parsed.tripSettlements.length, 1);
+
+    // Undo settlement brings back the pending transfer
+    await tester.ensureVisible(find.byIcon(Icons.undo_rounded).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.undo_rounded).first);
+    await tester.pumpAndSettle();
+    expect(fakeDb.tripSettlements.isEmpty, isTrue);
+    expect(find.byIcon(Icons.qr_code_2_rounded), findsOneWidget);
   });
 
   testWidgets(
@@ -2254,12 +2367,17 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pumpAndSettle();
 
+    // Switch to Summary pill to inspect Pie chart & Bar chart
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
+
     // Pie chart hides tiny <5% inside-slice percentage (80 / 10580 = 0.8%) until tapped,
     // and shows floating tooltip pill when tapping a slice
     expect(find.text('0.8%'), findsNothing);
     await tester.ensureVisible(find.byType(InteractivePieChart));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(InteractivePieChart));
+    final pieRect = tester.getRect(find.byType(InteractivePieChart));
+    await tester.tapAt(pieRect.center + const Offset(55, -55));
     await tester.pumpAndSettle();
     expect(find.textContaining('· ₹ '), findsWidgets);
 

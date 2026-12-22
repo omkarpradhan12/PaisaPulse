@@ -123,10 +123,15 @@ class _TripsScreenState extends State<TripsScreen> {
   Future<void> _loadTrips() async {
     final trips = await _dbHelper.readAllTrips();
     final allTripExpenses = await _dbHelper.readAllTripExpenses();
+    final allSettlements = await _dbHelper.readAllTripSettlements();
 
     final byTrip = <int, List<TripExpense>>{};
     for (final exp in allTripExpenses) {
       byTrip.putIfAbsent(exp.tripId, () => []).add(exp);
+    }
+    final settlementsByTrip = <int, List<TripSettlementPayment>>{};
+    for (final s in allSettlements) {
+      settlementsByTrip.putIfAbsent(s.tripId, () => []).add(s);
     }
 
     final breakdowns = <int, TripBreakdown>{};
@@ -135,6 +140,7 @@ class _TripsScreenState extends State<TripsScreen> {
         breakdowns[trip.id!] = TripBreakdown.compute(
           trip,
           byTrip[trip.id!] ?? const [],
+          settlements: settlementsByTrip[trip.id!] ?? const [],
         );
       }
     }
@@ -554,6 +560,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   final _dbHelper = DatabaseHelper.instance;
   late Trip _trip;
   List<TripExpense> _expenses = [];
+  List<TripSettlementPayment> _settlements = [];
   List<ExpenseCategory> _categories = [];
   _TripDetailTab _activeTab = _TripDetailTab.transactions;
   _TripChartMode _chartMode = _TripChartMode.pie;
@@ -581,6 +588,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     final expenses = _trip.id != null
         ? await _dbHelper.readTripExpenses(_trip.id!)
         : <TripExpense>[];
+    final settlements = _trip.id != null
+        ? await _dbHelper.readTripSettlements(_trip.id!)
+        : <TripSettlementPayment>[];
     final categories = await _dbHelper.readAllCategories();
 
     if (!mounted) return;
@@ -589,6 +599,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         _trip = updatedTrip;
       }
       _expenses = expenses;
+      _settlements = settlements;
       _categories = categories;
     });
   }
@@ -791,7 +802,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final breakdown = TripBreakdown.compute(_trip, _expenses);
+    final breakdown = TripBreakdown.compute(
+      _trip,
+      _expenses,
+      settlements: _settlements,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -1737,12 +1752,26 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                   ],
                 )
               else if (breakdown.pendingTransfers.isEmpty)
-                Text(
-                  'Everyone has paid their exact share.',
-                  style: TextStyle(
-                    color: AppTheme.getTextMuted(context),
-                    fontSize: 13,
-                  ),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline_rounded,
+                      color: AppTheme.primaryGreen,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        breakdown.recordedSettlements.isNotEmpty
+                            ? 'All pending settlements are cleared.'
+                            : 'Everyone has paid their exact share.',
+                        style: TextStyle(
+                          color: AppTheme.getTextMuted(context),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
                 )
               else
                 ...breakdown.pendingTransfers.map(
@@ -1802,7 +1831,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             Text(
                               _formatTripCurrency(t.amount),
                               style: const TextStyle(
@@ -1811,7 +1840,31 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                                 color: _tripPendingColor,
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              onTap: () => _markTransferSettled(t),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.primaryGreen
+                                      .withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Text(
+                                  'Mark Paid',
+                                  style: TextStyle(
+                                    color: AppTheme.primaryGreen,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
                             Container(
                               padding: const EdgeInsets.all(4),
                               decoration: BoxDecoration(
@@ -1838,8 +1891,135 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             ],
           ),
         ),
+        if (breakdown.recordedSettlements.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppTheme.getCardColor(context),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.getBorderColor(context)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.task_alt_rounded,
+                      color: AppTheme.primaryGreen,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Recorded Settlements (${breakdown.recordedSettlements.length})',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...breakdown.recordedSettlements.map(
+                  (s) => Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.getBgColor(context),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppTheme.getBorderColor(context),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${s.fromMember} → ${s.toMember}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                'Paid on ${DateFormat('dd MMM yyyy').format(s.date)}',
+                                style: TextStyle(
+                                  color: AppTheme.getTextMuted(context),
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          _formatTripCurrency(s.amount),
+                          style: const TextStyle(
+                            color: AppTheme.primaryGreen,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        if (s.id != null)
+                          IconButton(
+                            icon: const Icon(
+                              Icons.undo_rounded,
+                              size: 17,
+                              color: AppTheme.primaryRed,
+                            ),
+                            tooltip: 'Undo settlement',
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.all(4),
+                            constraints: const BoxConstraints(),
+                            onPressed: () => _deleteRecordedSettlement(s),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
+  }
+
+  Future<void> _markTransferSettled(TripSettlementTransfer transfer) async {
+    if (_trip.id == null) return;
+    await _dbHelper.createTripSettlement(
+      TripSettlementPayment(
+        tripId: _trip.id!,
+        fromMember: transfer.from,
+        toMember: transfer.to,
+        amount: transfer.amount,
+        date: DateTime.now(),
+      ),
+    );
+    await _loadData();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Settled ${transfer.from} → ${transfer.to} (${_formatTripCurrency(transfer.amount)})',
+        ),
+        backgroundColor: AppTheme.primaryGreen,
+      ),
+    );
+  }
+
+  Future<void> _deleteRecordedSettlement(TripSettlementPayment payment) async {
+    if (payment.id == null) return;
+    await _dbHelper.deleteTripSettlement(payment.id!);
+    await _loadData();
   }
 
   Future<void> _showPaymentQrDialog(TripSettlementTransfer transfer) async {
@@ -1857,6 +2037,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         trip: _trip,
         transfer: transfer,
         initialUpiId: currentUpi,
+        onMarkSettled: () => _markTransferSettled(transfer),
         onEditUpiId: (nextUpi) async {
           final updatedMap = Map<String, String>.from(_trip.participantUpiIds);
           if (nextUpi.trim().isEmpty) {
@@ -3371,12 +3552,14 @@ class _TripPaymentQrDialog extends StatefulWidget {
   final TripSettlementTransfer transfer;
   final String initialUpiId;
   final Future<void> Function(String nextUpi) onEditUpiId;
+  final Future<void> Function()? onMarkSettled;
 
   const _TripPaymentQrDialog({
     required this.trip,
     required this.transfer,
     required this.initialUpiId,
     required this.onEditUpiId,
+    this.onMarkSettled,
   });
 
   @override
@@ -3556,16 +3739,39 @@ class _TripPaymentQrDialogState extends State<_TripPaymentQrDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(
-                    'Close',
-                    style: TextStyle(color: AppTheme.getTextMuted(context)),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  if (widget.onMarkSettled != null)
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(context);
+                        await widget.onMarkSettled!();
+                      },
+                      icon: const Icon(
+                        Icons.check_circle_outline,
+                        size: 16,
+                        color: AppTheme.primaryGreen,
+                      ),
+                      label: const Text(
+                        'Mark Settled',
+                        style: TextStyle(
+                          color: AppTheme.primaryGreen,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(
+                      'Close',
+                      style: TextStyle(color: AppTheme.getTextMuted(context)),
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
